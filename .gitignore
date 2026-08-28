@@ -1,0 +1,11 @@
+node_modules/
+coverage/
+.eslintcache
+*.log
+*.map
+
+.DS_Store
+Thumbs.db
+
+.idea/
+.vscode/

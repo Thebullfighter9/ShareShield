@@ -1,0 +1,31 @@
+{
+  "name": "shareshield-betterdiscord",
+  "version": "1.0.0",
+  "description": "A local visual privacy mode for the Discord desktop client through BetterDiscord.",
+  "private": true,
+  "main": "dist/ShareShield.plugin.js",
+  "scripts": {
+    "build": "webpack --config webpack.config.cjs && prettier --write dist/ShareShield.plugin.js && node --check dist/ShareShield.plugin.js && node scripts/verify-dist.cjs",
+    "lint": "eslint . --max-warnings=0",
+    "test": "vitest run",
+    "format": "prettier --write src tests scripts .github README.md package.json eslint.config.js vitest.config.js webpack.config.cjs prettier.config.cjs --ignore-unknown",
+    "format:check": "prettier --check src tests scripts .github README.md package.json eslint.config.js vitest.config.js webpack.config.cjs prettier.config.cjs --ignore-unknown",
+    "audit:privacy": "node scripts/privacy-audit.cjs",
+    "check": "npm run lint && npm run test && npm run build && npm run audit:privacy"
+  },
+  "author": "Thebullfighter9",
+  "license": "MIT",
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.9.1",
+    "globals": "^17.11.0",
+    "jsdom": "^30.0.1",
+    "prettier": "^3.9.6",
+    "vitest": "^4.1.11",
+    "webpack": "^5.110.1",
+    "webpack-cli": "^7.2.3"
+  }
+}
