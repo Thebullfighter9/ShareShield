@@ -50,7 +50,7 @@ export function reduceCoverage(observations, { enabled = true } = {}) {
   const protectedCount = presentStatuses.filter(
     (status) => status === COVERAGE_STATUS.PROTECTED,
   ).length;
-  if (protectedCount === presentStatuses.length) return COVERAGE_STATUS.PROTECTED;
+  if (protectedCount === statuses.length) return COVERAGE_STATUS.PROTECTED;
   if (protectedCount > 0) return COVERAGE_STATUS.PARTIALLY_PROTECTED;
 
   if (presentStatuses.includes(COVERAGE_STATUS.ERROR)) return COVERAGE_STATUS.ERROR;

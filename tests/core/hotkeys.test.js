@@ -51,6 +51,20 @@ describe("hotkey parsing", () => {
     expect(normalizeHotkey("Ctrl+not-a-code")).toBeNull();
     expect(eventToChord(keyboardEvent("KeyP", { isComposing: true }))).toBeNull();
   });
+
+  it.each([
+    "ControlLeft",
+    "ControlRight",
+    "ShiftLeft",
+    "ShiftRight",
+    "AltLeft",
+    "AltRight",
+    "MetaLeft",
+    "MetaRight",
+  ])("rejects %s as a configured primary key", (code) => {
+    expect(normalizeHotkey(code)).toBeNull();
+    expect(normalizeHotkey(`Ctrl+${code}`)).toBeNull();
+  });
 });
 
 describe("hotkey conflicts", () => {
@@ -145,6 +159,22 @@ describe("HotkeyController", () => {
     expect(controller.isRevealing).toBe(false);
     expect(actions).toHaveBeenCalledTimes(1);
     expect(actions.mock.calls[0][0]).toBe("panic");
+  });
+
+  it("ignores panic key repeats while allowing a later physical press", () => {
+    const actions = vi.fn();
+    const controller = new HotkeyController({
+      bindings: { panic: "Ctrl+KeyX" },
+      onAction: actions,
+    });
+
+    controller.handleKeyDown(keyboardEvent("KeyX", { ctrlKey: true }));
+    controller.handleKeyDown(keyboardEvent("KeyX", { ctrlKey: true, repeat: true }));
+    expect(actions.mock.calls.filter(([action]) => action === "panic")).toHaveLength(1);
+
+    controller.handleKeyUp(keyboardEvent("KeyX", { ctrlKey: true }));
+    controller.handleKeyDown(keyboardEvent("KeyX", { ctrlKey: true }));
+    expect(actions.mock.calls.filter(([action]) => action === "panic")).toHaveLength(2);
   });
 
   it("does not retrigger toggles on keyboard repeat and remasks on binding changes", () => {

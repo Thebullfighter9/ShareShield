@@ -24,23 +24,7 @@ ShareShield is a privacy aid, not a security boundary. Check its coverage report
 | Streaming    | Conceals identities, navigation, direct messages, in-app notifications, messages, media, invites, QR codes, profiles, activities, and account details, and shows a clear active indicator. |
 | Custom       | Lets each protection category be configured separately.                                                                                                                                    |
 
-Preset names describe policy bundles, not a guarantee that every Discord surface is recognized. The coverage report is the current source of truth.
-
-## Installation
-
-ShareShield requires a local Discord desktop installation with BetterDiscord. It does not support Discord in a web browser.
-
-To build and install from this source tree:
-
-1. Install Node.js 24.15 or newer on the Node 24 release line, or Node.js 26 or newer. Node.js 24 is used in CI.
-2. Run `npm install`.
-3. Run `npm run check`.
-4. In Discord, open **User Settings → BetterDiscord → Plugins → Open Plugins Folder**.
-5. Copy `dist/ShareShield.plugin.js` into that folder and enable ShareShield.
-
-The distribution is a single readable CommonJS file with BetterDiscord metadata at the beginning. There is no remote loader or automatic updater.
-
-For BetterDiscord setup and addon basics, use the [official BetterDiscord site](https://betterdiscord.app/) and [plugin structure documentation](https://docs.betterdiscord.app/plugins/introduction/structure).
+Preset names describe policy bundles, not a guarantee that every Discord surface is recognized. The coverage report is a conservative record of positive masking evidence, not proof of complete coverage.
 
 ## Settings
 
@@ -66,18 +50,18 @@ Avoid bindings used by Discord, the operating system, accessibility software, or
 
 ## Coverage report
 
-Coverage is assessed per surface from the current Discord view. An enabled setting is not enough to earn a protected result.
+Coverage is assessed per aggregate surface from the current Discord view. A row can combine several related protection settings, and an enabled setting alone is not enough to earn a protected result.
 
-| State               | Meaning                                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------- |
-| Protected           | The surface was present, recognized, and the current targets were masked successfully.                   |
-| Partially protected | Some targets were masked, processing is still pending, or the route cannot cover every observed variant. |
-| Not present         | The surface was not found in the current view. This says nothing about a future view.                    |
-| Unsupported         | No validated masking route or optional capability is available for this client state.                    |
-| Disabled            | The effective preset or Custom policy does not request that protection.                                  |
-| Error               | The surface handler failed. Other surface handlers continue independently.                               |
+| State               | Meaning                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Protected           | Exactly one protection is enabled for the row and at least one exact recognized semantic match was masked. Unrecognized candidates can still exist.       |
+| Partially protected | Positive masking evidence exists, but it is heuristic or the row aggregates multiple enabled protections without per-protection attribution.              |
+| Not present         | No supported semantic match was observed. This cannot distinguish true absence from an unrecognized current variant and says nothing about a future view. |
+| Unsupported         | No validated masking route or optional capability is available for this client state.                                                                     |
+| Disabled            | The effective preset or Custom policy does not request that protection.                                                                                   |
+| Error               | The surface handler failed. Other surface handlers continue independently.                                                                                |
 
-Coverage is a point-in-time runtime observation. Discord can mount new portals, reuse virtualized list rows, or change its markup after the report is produced.
+The engine records positive matches; it does not independently inventory every potentially sensitive candidate and cannot certify that no unmasked candidate remains. Coverage is a point-in-time runtime observation. Discord can mount new portals, reuse virtualized list rows, or change its markup after the report is produced.
 
 ## Privacy model
 

@@ -134,12 +134,31 @@ describe("settings normalization and migration", () => {
 
   it("supports deliberately disabled hotkeys without accepting malformed chords", () => {
     const normalized = normalizeSettings({
-      hotkeys: { toggle: "", cyclePreset: "Ctrl", panic: "ctrl+alt+x" },
+      hotkeys: {
+        toggle: "",
+        cyclePreset: "Ctrl",
+        holdToReveal: "AltLeft",
+        panic: "ctrl+alt+x",
+      },
     });
 
     expect(normalized.hotkeys.toggle).toBe("");
     expect(normalized.hotkeys.cyclePreset).toBe(DEFAULT_SETTINGS.hotkeys.cyclePreset);
+    expect(normalized.hotkeys.holdToReveal).toBe(DEFAULT_SETTINGS.hotkeys.holdToReveal);
     expect(normalized.hotkeys.panic).toBe("Ctrl+Alt+KeyX");
+  });
+
+  it("falls back safely when saved hotkeys use modifier keys as primary codes", () => {
+    const normalized = normalizeSettings({
+      hotkeys: {
+        toggle: "ControlLeft",
+        cyclePreset: "ShiftRight",
+        holdToReveal: "AltLeft",
+        panic: "MetaRight",
+      },
+    });
+
+    expect(normalized.hotkeys).toEqual(DEFAULT_SETTINGS.hotkeys);
   });
 
   it("serializes configuration only as detached JSON-compatible data", () => {

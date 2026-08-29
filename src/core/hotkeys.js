@@ -110,6 +110,16 @@ for (let index = 1; index <= 24; index += 1) NAMED_CODES.push(`F${index}`);
 for (let index = 1; index <= 5; index += 1) NAMED_CODES.push(`Lang${index}`);
 
 const NAMED_CODE_MAP = new Map(NAMED_CODES.map((code) => [code.toLowerCase(), code]));
+const MODIFIER_KEY_CODES = new Set([
+  "ControlLeft",
+  "ControlRight",
+  "ShiftLeft",
+  "ShiftRight",
+  "AltLeft",
+  "AltRight",
+  "MetaLeft",
+  "MetaRight",
+]);
 const CODE_ALIASES = new Map([
   ["esc", "Escape"],
   ["spacebar", "Space"],
@@ -166,7 +176,7 @@ export function parseHotkey(value) {
     }
 
     const code = normalizeCode(token);
-    if (code === null || parsed.code !== null) return null;
+    if (code === null || MODIFIER_KEY_CODES.has(code) || parsed.code !== null) return null;
     parsed.code = code;
   }
 
@@ -306,7 +316,10 @@ export class HotkeyController {
     const action = resolveHotkeyAction(event, this.#bindings);
     if (action === null) return null;
 
-    if (action === HOTKEY_ACTIONS.PANIC) return this.activatePanic(event);
+    if (action === HOTKEY_ACTIONS.PANIC) {
+      if (event?.repeat === true) return action;
+      return this.activatePanic(event);
+    }
 
     if (action === HOTKEY_ACTIONS.HOLD_TO_REVEAL) {
       if (!this.#isRevealing) {

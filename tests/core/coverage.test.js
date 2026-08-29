@@ -36,9 +36,9 @@ describe("reduceCoverage", () => {
     expect(reduceCoverage([], { enabled: false })).toBe(COVERAGE_STATUS.DISABLED);
   });
 
-  it("requires actual protected observations for Protected", () => {
+  it("requires every observation to be protected for Protected", () => {
     expect(reduceCoverage(["Protected", "Protected"])).toBe(COVERAGE_STATUS.PROTECTED);
-    expect(reduceCoverage(["Protected", "Not present"])).toBe(COVERAGE_STATUS.PROTECTED);
+    expect(reduceCoverage(["Protected", "Not present"])).toBe(COVERAGE_STATUS.PARTIALLY_PROTECTED);
     expect(reduceCoverage(["Not present", "Not present"])).toBe(COVERAGE_STATUS.NOT_PRESENT);
   });
 

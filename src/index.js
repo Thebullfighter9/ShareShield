@@ -66,6 +66,14 @@ function copyConfig(settings) {
   return serializeConfig(settings);
 }
 
+function freezeSnapshotConfig(settings) {
+  const config = copyConfig(settings);
+  Object.freeze(config.customOverrides);
+  Object.freeze(config.hotkeys);
+  Object.freeze(config.experimental);
+  return Object.freeze(config);
+}
+
 export default class ShareShield {
   constructor() {
     this._api = null;
@@ -129,7 +137,7 @@ export default class ShareShield {
       this._installHotkeys();
       this._createMaskingEngine();
       this._ensureControlMount();
-      this._applyState({ refreshMasks: true, useTransition: this._active });
+      this._applyState({ useTransition: this._active });
     } catch {
       this._running = false;
       this._runCleanups();
@@ -193,15 +201,15 @@ export default class ShareShield {
   }
 
   getSnapshot() {
-    const effective = this._getConfiguredFlags();
-    return {
+    const effective = Object.freeze({ ...this._getConfiguredFlags() });
+    return Object.freeze({
       active: this._active,
       panic: this._panic,
       reveal: this._reveal,
-      settings: copyConfig(this._settings),
-      effective: { ...effective },
+      settings: freezeSnapshotConfig(this._settings),
+      effective,
       coverage: this._normalizedCoverage(),
-    };
+    });
   }
 
   setActive(active) {
@@ -305,7 +313,6 @@ export default class ShareShield {
     this._aliasSession.clear();
     this._masking.stop();
     this._masking.start();
-    this._masking.refresh();
     this._showToast("Session aliases were regenerated.", "success");
     this._emitSnapshot();
   }
@@ -714,8 +721,13 @@ export default class ShareShield {
     const byId = new Map(rawEntries.map((entry) => [entry.id, entry]));
     const entries = Object.entries(SURFACE_LABELS).map(([id, label]) => {
       const entry = byId.get(id);
+      const enabledFlags = Object.freeze(
+        Array.isArray(entry?.enabledFlags) ? [...entry.enabledFlags] : [],
+      );
       const status = entry?.status ?? (this._active ? "Not present" : "Disabled");
-      return {
+      return Object.freeze({
+        enabledFlagCount: enabledFlags.length,
+        enabledFlags,
         id,
         label,
         status,
@@ -724,17 +736,22 @@ export default class ShareShield {
           entry?.detail ??
           entry?.reason ??
           (this._active ? "No matching surface has been detected." : "Protection is disabled."),
-      };
+      });
     });
 
-    entries.push({
-      id: "screenShareDetection",
-      label: "Automatic screen-share detection",
-      status: "Unsupported",
-      statusSlug: "unsupported",
-      detail: "No reliable current Discord store has been validated; use Streaming mode manually.",
-    });
-    return entries;
+    entries.push(
+      Object.freeze({
+        enabledFlagCount: 0,
+        enabledFlags: Object.freeze([]),
+        id: "screenShareDetection",
+        label: "Automatic screen-share detection",
+        status: "Unsupported",
+        statusSlug: "unsupported",
+        detail:
+          "No reliable current Discord store has been validated; use Streaming mode manually.",
+      }),
+    );
+    return Object.freeze(entries);
   }
 
   _emitSnapshot() {

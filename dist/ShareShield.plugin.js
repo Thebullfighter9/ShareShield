@@ -333,6 +333,16 @@
       for (let index = 1; index <= 5; index += 1) NAMED_CODES.push(`Lang${index}`);
 
       const NAMED_CODE_MAP = new Map(NAMED_CODES.map((code) => [code.toLowerCase(), code]));
+      const MODIFIER_KEY_CODES = new Set([
+        "ControlLeft",
+        "ControlRight",
+        "ShiftLeft",
+        "ShiftRight",
+        "AltLeft",
+        "AltRight",
+        "MetaLeft",
+        "MetaRight",
+      ]);
       const CODE_ALIASES = new Map([
         ["esc", "Escape"],
         ["spacebar", "Space"],
@@ -389,7 +399,7 @@
           }
 
           const code = normalizeCode(token);
-          if (code === null || parsed.code !== null) return null;
+          if (code === null || MODIFIER_KEY_CODES.has(code) || parsed.code !== null) return null;
           parsed.code = code;
         }
 
@@ -531,7 +541,10 @@
           const action = resolveHotkeyAction(event, this.#bindings);
           if (action === null) return null;
 
-          if (action === HOTKEY_ACTIONS.PANIC) return this.activatePanic(event);
+          if (action === HOTKEY_ACTIONS.PANIC) {
+            if (event?.repeat === true) return action;
+            return this.activatePanic(event);
+          }
 
           if (action === HOTKEY_ACTIONS.HOLD_TO_REVEAL) {
             if (!this.#isRevealing) {
@@ -1055,6 +1068,27 @@
       const DEFAULT_MAX_PENDING_NODES = 256;
       const MAX_PENDING_NODE_LIMIT = 2048;
       const MAX_ALIAS_LENGTH = 80;
+      const OBSERVED_SEMANTIC_ATTRIBUTES = Object.freeze([
+        "aria-describedby",
+        "aria-expanded",
+        "aria-hidden",
+        "aria-label",
+        "aria-labelledby",
+        "aria-level",
+        "aria-live",
+        "data-list-id",
+        "data-list-item-id",
+        "datetime",
+        "download",
+        "height",
+        "href",
+        "id",
+        "poster",
+        "role",
+        "src",
+        "srcset",
+        "width",
+      ]);
       const VALID_MODES = new Set(
         Object.values(_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu),
       );
@@ -1141,6 +1175,7 @@
           aliases: new Map(),
           batches: 0,
           enabled: false,
+          enabledFlags: [],
           errorCount: 0,
           exact: new Set(),
           lastBatchError: false,
@@ -1148,11 +1183,11 @@
         };
       }
 
-      function handlerEnabled(handler, flags) {
-        return handler.flags.some((flag) => flags[flag] === true);
+      function enabledFlagsForHandler(handler, flags) {
+        return [...new Set(handler.flags.filter((flag) => flags[flag] === true))];
       }
 
-      function describeCoverage(status, exactMatches, partialMatches) {
+      function describeCoverage(status, exactMatches, partialMatches, enabledFlagCount) {
         if (
           status === _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.DISABLED
         ) {
@@ -1170,15 +1205,20 @@
           status ===
           _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.NOT_PRESENT
         ) {
-          return "No supported semantic match is currently present.";
+          const protections = `${enabledFlagCount} enabled protection${enabledFlagCount === 1 ? "" : "s"}`;
+          return `No supported semantic match was observed for ${protections}; absence and an unrecognized current variant cannot be distinguished.`;
         }
         if (
           status ===
           _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.PROTECTED
         ) {
-          return `${exactMatches} exact semantic match${exactMatches === 1 ? "" : "es"}.`;
+          return `${exactMatches} exact semantic match${exactMatches === 1 ? "" : "es"} for the single enabled protection. Unrecognized candidates cannot be detected.`;
         }
-        return `${exactMatches} exact and ${partialMatches} heuristic match${partialMatches === 1 ? "" : "es"}.`;
+        const evidence = `${exactMatches} exact and ${partialMatches} heuristic match${partialMatches === 1 ? "" : "es"}`;
+        if (enabledFlagCount > 1) {
+          return `${evidence} across ${enabledFlagCount} enabled protections; evidence is not attributable per protection, so this aggregate remains partial. Unrecognized candidates cannot be detected.`;
+        }
+        return `${evidence} for the enabled protection; heuristic evidence keeps this row partial. Unrecognized candidates cannot be detected.`;
       }
 
       function statusForState(state) {
@@ -1188,8 +1228,11 @@
           return _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.ERROR;
         if (state.partial.size > 0)
           return _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.PARTIAL;
-        if (state.exact.size > 0)
-          return _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.PROTECTED;
+        if (state.exact.size > 0) {
+          return state.enabledFlags.length === 1
+            ? _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.PROTECTED
+            : _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.PARTIAL;
+        }
         return _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .COVERAGE_STATUSES */.Cn.NOT_PRESENT;
       }
 
@@ -1283,6 +1326,24 @@
           state.partial.delete(element);
           state.aliases.delete(element);
           syncAliasAttribute(element);
+        }
+
+        function unmarkElement(handler, state, element) {
+          if (!isElement(element)) return false;
+
+          let hasOwnedAttribute = false;
+          try {
+            hasOwnedAttribute = element.hasAttribute(handler.attribute);
+          } catch {
+            // Tracked evidence below is sufficient to decide whether cleanup is needed.
+          }
+
+          const tracked =
+            state.exact.has(element) || state.partial.has(element) || state.aliases.has(element);
+          if (!hasOwnedAttribute && !tracked) return false;
+
+          removeSurfaceMark(handler, state, element);
+          return true;
         }
 
         function cleanupSurface(handler, state, { scan = false } = {}) {
@@ -1410,36 +1471,44 @@
         }
 
         function coverageReport() {
-          return activeHandlers.map((handler) => {
-            const state = states.get(handler.id);
-            const exactMatches = state.exact.size;
-            const partialMatches = state.partial.size;
-            const status = statusForState(state);
+          return Object.freeze(
+            activeHandlers.map((handler) => {
+              const state = states.get(handler.id);
+              const enabledFlags = Object.freeze([...state.enabledFlags]);
+              const exactMatches = state.exact.size;
+              const partialMatches = state.partial.size;
+              const status = statusForState(state);
 
-            return Object.freeze({
-              batches: state.batches,
-              detail: describeCoverage(status, exactMatches, partialMatches),
-              errorCount: state.errorCount,
-              exactMatches,
-              id: handler.id,
-              label: handler.label ?? handler.id,
-              partialMatches,
-              status,
-              statusSlug: coverageSlug(status),
-              totalMatches: exactMatches + partialMatches,
-            });
-          });
+              return Object.freeze({
+                batches: state.batches,
+                detail: describeCoverage(status, exactMatches, partialMatches, enabledFlags.length),
+                enabledFlagCount: enabledFlags.length,
+                enabledFlags,
+                errorCount: state.errorCount,
+                exactMatches,
+                id: handler.id,
+                label: handler.label ?? handler.id,
+                partialMatches,
+                status,
+                statusSlug: coverageSlug(status),
+                totalMatches: exactMatches + partialMatches,
+              });
+            }),
+          );
         }
 
         function coverageSignature(report) {
           return JSON.stringify(
-            report.map(({ errorCount, exactMatches, id, partialMatches, status }) => ({
-              errorCount,
-              exactMatches,
-              id,
-              partialMatches,
-              status,
-            })),
+            report.map(
+              ({ enabledFlags, errorCount, exactMatches, id, partialMatches, status }) => ({
+                enabledFlags,
+                errorCount,
+                exactMatches,
+                id,
+                partialMatches,
+                status,
+              }),
+            ),
           );
         }
 
@@ -1493,8 +1562,9 @@
             state.batches += 1;
             const previousError = state.lastBatchError;
             state.lastBatchError = false;
+            state.enabledFlags = enabledFlagsForHandler(handler, flags);
 
-            if (!handlerEnabled(handler, flags)) {
+            if (state.enabledFlags.length === 0) {
               cleanupSurface(handler, state);
               state.enabled = false;
               continue;
@@ -1522,6 +1592,7 @@
                 }
                 return changed;
               },
+              unmark: (element) => unmarkElement(handler, state, element),
               window: windowRef,
             });
 
@@ -1641,11 +1712,22 @@
           }
 
           for (const record of records) {
-            if (record?.type !== "childList") continue;
-            for (const node of record.addedNodes ?? []) enqueuePendingRoot(node);
-            if ((record.removedNodes?.length ?? 0) > 0) {
-              pendingPrune = true;
-              schedulePendingBatch();
+            if (record?.type === "attributes") {
+              enqueuePendingRoot(record.target);
+              continue;
+            }
+
+            if (record?.type === "characterData") {
+              enqueuePendingRoot(record.target?.parentElement);
+              continue;
+            }
+
+            if (record?.type === "childList") {
+              for (const node of record.addedNodes ?? []) enqueuePendingRoot(node);
+              if ((record.removedNodes?.length ?? 0) > 0) {
+                pendingPrune = true;
+                schedulePendingBatch();
+              }
             }
           }
         }
@@ -1685,7 +1767,13 @@
           observer = new MutationObserverConstructor(handleMutations);
           active = true;
           try {
-            observer.observe(scope, { childList: true, subtree: true });
+            observer.observe(scope, {
+              attributeFilter: OBSERVED_SEMANTIC_ATTRIBUTES,
+              attributes: true,
+              characterData: true,
+              childList: true,
+              subtree: true,
+            });
           } catch (error) {
             active = false;
             observer = null;
@@ -1714,6 +1802,7 @@
             const state = states.get(handler.id);
             cleanupSurface(handler, state, { scan: true });
             state.enabled = false;
+            state.enabledFlags = [];
             state.lastBatchError = false;
           }
 
@@ -1873,11 +1962,100 @@
       const definition =
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH.channels;
       const CHANNEL_ITEM_SELECTOR = '[data-list-item-id^="channels___"]';
+      const DIRECT_MESSAGE_ITEM_SELECTOR = '[data-list-item-id^="private-channels-"]';
+      const CHANNEL_MARK_SELECTOR = `[${definition.attribute}]`;
+      const CHANNEL_CONTEXT_SELECTORS = Object.freeze(["main", '[role="main"]']);
+      const CHANNEL_HEADER_SELECTORS = Object.freeze(["header h1", '[role="banner"] h1']);
+      const HEADER_EXCLUDED_CONTEXT_SELECTOR =
+        'dialog, [role="dialog"], [role="menu"], [role="listbox"]';
+      const HEADER_RECONCILIATION_SELECTOR = [
+        ...CHANNEL_CONTEXT_SELECTORS,
+        "header",
+        CHANNEL_ITEM_SELECTOR,
+        DIRECT_MESSAGE_ITEM_SELECTOR,
+        CHANNEL_MARK_SELECTOR,
+      ].join(", ");
       const CATEGORY_CUE_SELECTOR = [
         '[role="heading"]',
         '[aria-expanded="true"]',
         '[aria-expanded="false"]',
       ].join(", ");
+
+      function collectContainers(roots, selectors) {
+        const matches = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          selectors,
+        );
+
+        for (const root of roots) {
+          if (!root?.closest) continue;
+          for (const selector of selectors) {
+            try {
+              const ancestor = root.closest(selector);
+              if (ancestor) matches.add(ancestor);
+            } catch {
+              // Static semantic selectors are isolated from unsupported DOM implementations.
+            }
+          }
+        }
+
+        return matches;
+      }
+
+      function routeState(documentRef) {
+        try {
+          const pathname = documentRef?.defaultView?.location?.pathname;
+          if (typeof pathname !== "string") return "unknown";
+
+          const segments = pathname.split("/").filter(Boolean);
+          if (segments[0] !== "channels" || !segments[1]) return "unknown";
+          return segments[1] === "@me" ? "dm" : "guild";
+        } catch {
+          return "unknown";
+        }
+      }
+
+      function rootsRequireHeaderReconciliation(roots) {
+        if (
+          (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            roots,
+            HEADER_RECONCILIATION_SELECTOR,
+          ).size > 0
+        )
+          return true;
+
+        for (const root of roots) {
+          if (!root?.closest) continue;
+          try {
+            if (root.closest(HEADER_RECONCILIATION_SELECTOR)) return true;
+          } catch {
+            // Static semantic selectors are isolated from unsupported DOM implementations.
+          }
+        }
+
+        return false;
+      }
+
+      function collectTouchedChannelMarks(roots) {
+        const marked = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          CHANNEL_MARK_SELECTOR,
+        );
+        for (const root of roots) {
+          if (!root?.closest) continue;
+          try {
+            const ancestor = root.closest(CHANNEL_MARK_SELECTOR);
+            if (ancestor) marked.add(ancestor);
+          } catch {
+            // Static semantic selectors are isolated from unsupported DOM implementations.
+          }
+        }
+        return marked;
+      }
+
+      function collectChannelItems(roots) {
+        return collectContainers(roots, [CHANNEL_ITEM_SELECTOR]);
+      }
 
       function categoryTarget(element) {
         try {
@@ -1885,6 +2063,109 @@
           return element.querySelector(CATEGORY_CUE_SELECTOR);
         } catch {
           return null;
+        }
+      }
+
+      function collectGuildChannelRows(documentRef) {
+        const rows = new Set();
+        for (const row of (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [documentRef],
+          CHANNEL_ITEM_SELECTOR,
+        )) {
+          if (
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(row) ||
+            categoryTarget(row)
+          )
+            continue;
+          rows.add(row);
+        }
+        return rows;
+      }
+
+      function isExcludedHeader(element) {
+        try {
+          return Boolean(element.closest(HEADER_EXCLUDED_CONTEXT_SELECTOR));
+        } catch {
+          return true;
+        }
+      }
+
+      function qualifiedChannelHeaders(documentRef, currentRoute) {
+        const qualified = new Set();
+        if (currentRoute === "dm") return qualified;
+
+        const channelRows = collectGuildChannelRows(documentRef);
+        if (channelRows.size === 0) return qualified;
+
+        const correlatedNames = new Set();
+        if (currentRoute === "unknown") {
+          for (const row of channelRows) {
+            const name = (0,
+            _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(row);
+            if (name) correlatedNames.add(name);
+          }
+        }
+
+        for (const container of collectContainers([documentRef], CHANNEL_CONTEXT_SELECTORS)) {
+          if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(container))
+            continue;
+
+          for (const element of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [container],
+            CHANNEL_HEADER_SELECTORS,
+          )) {
+            if (
+              (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element) ||
+              isExcludedHeader(element)
+            )
+              continue;
+            if (
+              currentRoute === "guild" ||
+              correlatedNames.has(
+                (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(
+                  element,
+                ),
+              )
+            ) {
+              qualified.add(element);
+            }
+          }
+        }
+
+        return qualified;
+      }
+
+      function reconcileChannelHeaders(context, currentRoute) {
+        const qualified = context.flags.channels
+          ? qualifiedChannelHeaders(context.document, currentRoute)
+          : new Set();
+
+        for (const element of (0,
+        _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [context.document],
+          `h1[${definition.attribute}]`,
+        )) {
+          if (!qualified.has(element)) context.unmark(element);
+        }
+
+        for (const element of qualified) {
+          (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .markAliasOrConceal */.Sv)(
+            element,
+            "channel",
+            "partial",
+            context,
+          );
+        }
+      }
+
+      function clearChannelMarks(context) {
+        for (const element of (0,
+        _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [context.document],
+          CHANNEL_MARK_SELECTOR,
+        )) {
+          context.unmark(element);
         }
       }
 
@@ -1942,31 +2223,20 @@
       const channelsHandler = Object.freeze({
         ...definition,
         process(roots, context) {
-          if (context.flags.channels) {
-            const headerTitles = (0,
-            _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(roots, [
-              "header h1",
-              '[role="banner"] h1',
-            ]);
-            for (const element of headerTitles) {
-              if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element))
-                continue;
-              (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .markAliasOrConceal */.Sv)(
-                element,
-                "channel",
-                "partial",
-                context,
-              );
-            }
+          const currentRoute = routeState(context.document);
+          const reconcileHeaders = rootsRequireHeaderReconciliation(roots);
+          for (const element of collectTouchedChannelMarks(roots)) context.unmark(element);
+
+          if (currentRoute === "dm") {
+            if (reconcileHeaders) clearChannelMarks(context);
+            return;
           }
+
+          if (reconcileHeaders) reconcileChannelHeaders(context, currentRoute);
 
           if (context.flags.categories) markGenericCategoryHeadings(roots, context);
 
-          for (const element of (0,
-          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
-            roots,
-            CHANNEL_ITEM_SELECTOR,
-          )) {
+          for (const element of collectChannelItems(roots)) {
             if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element))
               continue;
             const category = categoryTarget(element);
@@ -3188,42 +3458,154 @@
       const definition =
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH
           .notifications;
+      const NOTIFICATION_MARK_SELECTOR = `[${definition.attribute}]`;
+      const NOTIFICATION_CONTAINER_SELECTORS = Object.freeze([
+        '[role="region"][aria-label*="notification" i]',
+        '[role="dialog"][aria-label*="notification" i]',
+        '[role="list"][aria-label*="notification" i]',
+        '[role="alert"][aria-label*="notification" i]',
+      ]);
+      const STANDALONE_ALERT_SELECTOR = '[role="alert"]';
+      const STANDALONE_ALERT_EXCLUDED_CONTEXT_SELECTOR = [
+        "main",
+        '[role="main"]',
+        "nav",
+        '[role="navigation"]',
+        "form",
+        '[role="form"]',
+        "dialog",
+        '[role="dialog"]',
+        "[data-list-id]",
+        "[data-list-item-id]",
+        '[id^="user-profile-"]',
+        '[id="account-panel"]',
+      ].join(", ");
+
+      function collectNotificationContainers(roots) {
+        const containers = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          NOTIFICATION_CONTAINER_SELECTORS,
+        );
+
+        for (const root of roots) {
+          if (!root?.closest) continue;
+          for (const selector of NOTIFICATION_CONTAINER_SELECTORS) {
+            try {
+              const ancestor = root.closest(selector);
+              if (ancestor) containers.add(ancestor);
+            } catch {
+              // Static semantic selectors are isolated from unsupported DOM implementations.
+            }
+          }
+        }
+
+        return containers;
+      }
+
+      function collectStandaloneAlerts(roots) {
+        const alerts = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          STANDALONE_ALERT_SELECTOR,
+        );
+
+        for (const root of roots) {
+          if (!root?.closest) continue;
+          try {
+            const alert = root.closest(STANDALONE_ALERT_SELECTOR);
+            if (alert) alerts.add(alert);
+          } catch {
+            // Static semantic selectors are isolated from unsupported DOM implementations.
+          }
+        }
+
+        return alerts;
+      }
+
+      function isStandaloneAlert(element) {
+        try {
+          return !element.closest(STANDALONE_ALERT_EXCLUDED_CONTEXT_SELECTOR);
+        } catch {
+          return false;
+        }
+      }
+
+      function collectTouchedNotificationMarks(roots) {
+        const marked = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          NOTIFICATION_MARK_SELECTOR,
+        );
+        for (const root of roots) {
+          if (!root?.closest) continue;
+          try {
+            const ancestor = root.closest(NOTIFICATION_MARK_SELECTOR);
+            if (ancestor) marked.add(ancestor);
+          } catch {
+            // Static semantic selectors are isolated from unsupported DOM implementations.
+          }
+        }
+        return marked;
+      }
 
       const notificationsHandler = Object.freeze({
         ...definition,
         process(roots, context) {
           if (context.flags.notifications !== true) return;
 
-          const partialMatches = (0,
-          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(roots, [
-            '[aria-live="polite"]',
-            '[aria-live="assertive"]',
-            '[role="status"]',
-          ]);
-          for (const element of partialMatches) {
-            if (
-              (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element) ||
-              !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .hasMeaningfulContent */.MG)(element)
-            )
+          for (const element of collectTouchedNotificationMarks(roots)) context.unmark(element);
+
+          for (const container of collectNotificationContainers(roots)) {
+            if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(container))
               continue;
-            context.mark(
-              element,
-              _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
-              "partial",
+
+            const partialMatches = (0,
+            _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+              [container],
+              ['[aria-live="polite"]', '[aria-live="assertive"]', '[role="status"]'],
             );
+            for (const element of partialMatches) {
+              if (
+                (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element) ||
+                !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .hasMeaningfulContent */.MG)(
+                  element,
+                )
+              )
+                continue;
+              context.mark(
+                element,
+                _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
+                "partial",
+              );
+            }
+
+            const exactMatches = (0,
+            _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+              [container],
+              '[role="alert"]',
+            );
+            for (const element of exactMatches) {
+              if (
+                (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element) ||
+                !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .hasMeaningfulContent */.MG)(
+                  element,
+                )
+              )
+                continue;
+              context.mark(
+                element,
+                _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
+                "exact",
+              );
+            }
           }
 
-          const exactMatches = (0,
-          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
-            roots,
-            '[role="alert"]',
-          );
-          for (const element of exactMatches) {
+          for (const element of collectStandaloneAlerts(roots)) {
             if (
               (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element) ||
+              !isStandaloneAlert(element) ||
               !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .hasMeaningfulContent */.MG)(element)
-            )
+            ) {
               continue;
+            }
             context.mark(
               element,
               _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
@@ -4005,7 +4387,7 @@
             React.createElement(
               "p",
               { className: "ss-settings-section__note" },
-              "Use physical KeyboardEvent.code names, for example Ctrl+Shift+KeyP or AltLeft.",
+              "Use physical KeyboardEvent.code names, for example Ctrl+Shift+KeyP or Alt+Backquote.",
             ),
             Object.keys(HOTKEY_LABELS).map((action) =>
               React.createElement(KeybindSetting, {
@@ -4036,7 +4418,7 @@
             React.createElement(
               "p",
               { className: "ss-settings-section__note" },
-              "Coverage reflects detected and processed DOM surfaces, not settings alone.",
+              "Rows aggregate related protections. Protected requires one enabled protection with exact recognized evidence; multi-protection evidence remains partial, and unknown or unrecognized candidates cannot be detected.",
             ),
             React.createElement(CoverageReport, { React, coverage }),
           ),
@@ -4221,6 +4603,14 @@
     return (0, _core_settings_js__WEBPACK_IMPORTED_MODULE_1__ /* .serializeConfig */.Lg)(settings);
   }
 
+  function freezeSnapshotConfig(settings) {
+    const config = copyConfig(settings);
+    Object.freeze(config.customOverrides);
+    Object.freeze(config.hotkeys);
+    Object.freeze(config.experimental);
+    return Object.freeze(config);
+  }
+
   class ShareShield {
     constructor() {
       this._api = null;
@@ -4289,7 +4679,7 @@
         this._installHotkeys();
         this._createMaskingEngine();
         this._ensureControlMount();
-        this._applyState({ refreshMasks: true, useTransition: this._active });
+        this._applyState({ useTransition: this._active });
       } catch {
         this._running = false;
         this._runCleanups();
@@ -4356,15 +4746,15 @@
     }
 
     getSnapshot() {
-      const effective = this._getConfiguredFlags();
-      return {
+      const effective = Object.freeze({ ...this._getConfiguredFlags() });
+      return Object.freeze({
         active: this._active,
         panic: this._panic,
         reveal: this._reveal,
-        settings: copyConfig(this._settings),
-        effective: { ...effective },
+        settings: freezeSnapshotConfig(this._settings),
+        effective,
         coverage: this._normalizedCoverage(),
-      };
+      });
     }
 
     setActive(active) {
@@ -4479,7 +4869,6 @@
       this._aliasSession.clear();
       this._masking.stop();
       this._masking.start();
-      this._masking.refresh();
       this._showToast("Session aliases were regenerated.", "success");
       this._emitSnapshot();
     }
@@ -4925,8 +5314,13 @@
       const byId = new Map(rawEntries.map((entry) => [entry.id, entry]));
       const entries = Object.entries(SURFACE_LABELS).map(([id, label]) => {
         const entry = byId.get(id);
+        const enabledFlags = Object.freeze(
+          Array.isArray(entry?.enabledFlags) ? [...entry.enabledFlags] : [],
+        );
         const status = entry?.status ?? (this._active ? "Not present" : "Disabled");
-        return {
+        return Object.freeze({
+          enabledFlagCount: enabledFlags.length,
+          enabledFlags,
           id,
           label,
           status,
@@ -4935,18 +5329,22 @@
             entry?.detail ??
             entry?.reason ??
             (this._active ? "No matching surface has been detected." : "Protection is disabled."),
-        };
+        });
       });
 
-      entries.push({
-        id: "screenShareDetection",
-        label: "Automatic screen-share detection",
-        status: "Unsupported",
-        statusSlug: "unsupported",
-        detail:
-          "No reliable current Discord store has been validated; use Streaming mode manually.",
-      });
-      return entries;
+      entries.push(
+        Object.freeze({
+          enabledFlagCount: 0,
+          enabledFlags: Object.freeze([]),
+          id: "screenShareDetection",
+          label: "Automatic screen-share detection",
+          status: "Unsupported",
+          statusSlug: "unsupported",
+          detail:
+            "No reliable current Discord store has been validated; use Streaming mode manually.",
+        }),
+      );
+      return Object.freeze(entries);
     }
 
     _emitSnapshot() {

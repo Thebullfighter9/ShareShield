@@ -62,6 +62,8 @@ beforeEach(() => {
 });
 
 test("all ten handlers mark semantic surfaces without changing source text", () => {
+  const channelView = document.createElement("main");
+  channelView.setAttribute("role", "main");
   const header = document.createElement("header");
   const heading = document.createElement("h1");
   heading.textContent = "general";
@@ -83,6 +85,7 @@ test("all ten handlers mark semantic surfaces without changing source text", () 
   setDimensions(media, 240, 160);
   accessories.append(media);
   message.append(username, avatar, content, accessories);
+  channelView.append(header, message);
 
   const server = document.createElement("div");
   server.setAttribute("data-list-item-id", "guildsnav___123");
@@ -93,7 +96,7 @@ test("all ten handlers mark semantic surfaces without changing source text", () 
 
   const channel = document.createElement("div");
   channel.setAttribute("data-list-item-id", "channels___123");
-  channel.textContent = "secret-channel";
+  channel.textContent = "general";
 
   const directMessage = document.createElement("div");
   directMessage.setAttribute("data-list-item-id", "private-channels-123");
@@ -107,23 +110,26 @@ test("all ten handlers mark semantic surfaces without changing source text", () 
   account.id = "account-panel";
   account.textContent = "Alice account";
 
+  const notificationRegion = document.createElement("section");
+  notificationRegion.setAttribute("role", "region");
+  notificationRegion.setAttribute("aria-label", "Notifications");
   const notification = document.createElement("div");
   notification.setAttribute("role", "alert");
   notification.textContent = "Alice sent a message";
+  notificationRegion.append(notification);
 
   const invite = document.createElement("a");
   invite.href = "https://discord.gg/example";
   invite.textContent = "Join server";
 
   document.body.append(
-    header,
-    message,
+    channelView,
     server,
     channel,
     directMessage,
     profile,
     account,
-    notification,
+    notificationRegion,
     invite,
   );
 
@@ -152,20 +158,20 @@ test("all ten handlers mark semantic surfaces without changing source text", () 
 
   const coverage = coverageMap(engine);
   expect(coverage.size).toBe(10);
-  expect(coverage.get("identities").status).toBe("Partially protected");
-  expect(coverage.get("channels").status).toBe("Partially protected");
   for (const id of [
+    "identities",
     "servers",
+    "channels",
     "directMessages",
     "messages",
     "media",
     "profiles",
-    "accountControls",
-    "notifications",
     "invites",
   ]) {
-    expect(coverage.get(id).status).toBe("Protected");
+    expect(coverage.get(id).status).toBe("Partially protected");
   }
+  expect(coverage.get("accountControls").status).toBe("Protected");
+  expect(coverage.get("notifications").status).toBe("Protected");
 
   engine.stop();
   for (const definition of Object.values(SURFACE_DEFINITIONS)) {

@@ -300,7 +300,7 @@ export function SettingsPanel({ React, plugin }) {
       React.createElement(
         "p",
         { className: "ss-settings-section__note" },
-        "Use physical KeyboardEvent.code names, for example Ctrl+Shift+KeyP or AltLeft.",
+        "Use physical KeyboardEvent.code names, for example Ctrl+Shift+KeyP or Alt+Backquote.",
       ),
       Object.keys(HOTKEY_LABELS).map((action) =>
         React.createElement(KeybindSetting, {
@@ -331,7 +331,7 @@ export function SettingsPanel({ React, plugin }) {
       React.createElement(
         "p",
         { className: "ss-settings-section__note" },
-        "Coverage reflects detected and processed DOM surfaces, not settings alone.",
+        "Rows aggregate related protections. Protected requires one enabled protection with exact recognized evidence; multi-protection evidence remains partial, and unknown or unrecognized candidates cannot be detected.",
       ),
       React.createElement(CoverageReport, { React, coverage }),
     ),

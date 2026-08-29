@@ -11,6 +11,27 @@ const TEXT_NODE = 3;
 const DEFAULT_MAX_PENDING_NODES = 256;
 const MAX_PENDING_NODE_LIMIT = 2048;
 const MAX_ALIAS_LENGTH = 80;
+const OBSERVED_SEMANTIC_ATTRIBUTES = Object.freeze([
+  "aria-describedby",
+  "aria-expanded",
+  "aria-hidden",
+  "aria-label",
+  "aria-labelledby",
+  "aria-level",
+  "aria-live",
+  "data-list-id",
+  "data-list-item-id",
+  "datetime",
+  "download",
+  "height",
+  "href",
+  "id",
+  "poster",
+  "role",
+  "src",
+  "srcset",
+  "width",
+]);
 const VALID_MODES = new Set(Object.values(MASK_MODES));
 const OWNED_NODE_SELECTOR = [
   "[data-ss-owned]",
@@ -93,6 +114,7 @@ function createSurfaceState() {
     aliases: new Map(),
     batches: 0,
     enabled: false,
+    enabledFlags: [],
     errorCount: 0,
     exact: new Set(),
     lastBatchError: false,
@@ -100,11 +122,11 @@ function createSurfaceState() {
   };
 }
 
-function handlerEnabled(handler, flags) {
-  return handler.flags.some((flag) => flags[flag] === true);
+function enabledFlagsForHandler(handler, flags) {
+  return [...new Set(handler.flags.filter((flag) => flags[flag] === true))];
 }
 
-function describeCoverage(status, exactMatches, partialMatches) {
+function describeCoverage(status, exactMatches, partialMatches, enabledFlagCount) {
   if (status === COVERAGE_STATUSES.DISABLED) {
     return "Protection is disabled for this surface.";
   }
@@ -115,19 +137,28 @@ function describeCoverage(status, exactMatches, partialMatches) {
       : "The handler failed before it established coverage.";
   }
   if (status === COVERAGE_STATUSES.NOT_PRESENT) {
-    return "No supported semantic match is currently present.";
+    const protections = `${enabledFlagCount} enabled protection${enabledFlagCount === 1 ? "" : "s"}`;
+    return `No supported semantic match was observed for ${protections}; absence and an unrecognized current variant cannot be distinguished.`;
   }
   if (status === COVERAGE_STATUSES.PROTECTED) {
-    return `${exactMatches} exact semantic match${exactMatches === 1 ? "" : "es"}.`;
+    return `${exactMatches} exact semantic match${exactMatches === 1 ? "" : "es"} for the single enabled protection. Unrecognized candidates cannot be detected.`;
   }
-  return `${exactMatches} exact and ${partialMatches} heuristic match${partialMatches === 1 ? "" : "es"}.`;
+  const evidence = `${exactMatches} exact and ${partialMatches} heuristic match${partialMatches === 1 ? "" : "es"}`;
+  if (enabledFlagCount > 1) {
+    return `${evidence} across ${enabledFlagCount} enabled protections; evidence is not attributable per protection, so this aggregate remains partial. Unrecognized candidates cannot be detected.`;
+  }
+  return `${evidence} for the enabled protection; heuristic evidence keeps this row partial. Unrecognized candidates cannot be detected.`;
 }
 
 function statusForState(state) {
   if (!state.enabled) return COVERAGE_STATUSES.DISABLED;
   if (state.lastBatchError) return COVERAGE_STATUSES.ERROR;
   if (state.partial.size > 0) return COVERAGE_STATUSES.PARTIAL;
-  if (state.exact.size > 0) return COVERAGE_STATUSES.PROTECTED;
+  if (state.exact.size > 0) {
+    return state.enabledFlags.length === 1
+      ? COVERAGE_STATUSES.PROTECTED
+      : COVERAGE_STATUSES.PARTIAL;
+  }
   return COVERAGE_STATUSES.NOT_PRESENT;
 }
 
@@ -212,6 +243,24 @@ export function createMaskingEngine({
     state.partial.delete(element);
     state.aliases.delete(element);
     syncAliasAttribute(element);
+  }
+
+  function unmarkElement(handler, state, element) {
+    if (!isElement(element)) return false;
+
+    let hasOwnedAttribute = false;
+    try {
+      hasOwnedAttribute = element.hasAttribute(handler.attribute);
+    } catch {
+      // Tracked evidence below is sufficient to decide whether cleanup is needed.
+    }
+
+    const tracked =
+      state.exact.has(element) || state.partial.has(element) || state.aliases.has(element);
+    if (!hasOwnedAttribute && !tracked) return false;
+
+    removeSurfaceMark(handler, state, element);
+    return true;
   }
 
   function cleanupSurface(handler, state, { scan = false } = {}) {
@@ -331,30 +380,36 @@ export function createMaskingEngine({
   }
 
   function coverageReport() {
-    return activeHandlers.map((handler) => {
-      const state = states.get(handler.id);
-      const exactMatches = state.exact.size;
-      const partialMatches = state.partial.size;
-      const status = statusForState(state);
+    return Object.freeze(
+      activeHandlers.map((handler) => {
+        const state = states.get(handler.id);
+        const enabledFlags = Object.freeze([...state.enabledFlags]);
+        const exactMatches = state.exact.size;
+        const partialMatches = state.partial.size;
+        const status = statusForState(state);
 
-      return Object.freeze({
-        batches: state.batches,
-        detail: describeCoverage(status, exactMatches, partialMatches),
-        errorCount: state.errorCount,
-        exactMatches,
-        id: handler.id,
-        label: handler.label ?? handler.id,
-        partialMatches,
-        status,
-        statusSlug: coverageSlug(status),
-        totalMatches: exactMatches + partialMatches,
-      });
-    });
+        return Object.freeze({
+          batches: state.batches,
+          detail: describeCoverage(status, exactMatches, partialMatches, enabledFlags.length),
+          enabledFlagCount: enabledFlags.length,
+          enabledFlags,
+          errorCount: state.errorCount,
+          exactMatches,
+          id: handler.id,
+          label: handler.label ?? handler.id,
+          partialMatches,
+          status,
+          statusSlug: coverageSlug(status),
+          totalMatches: exactMatches + partialMatches,
+        });
+      }),
+    );
   }
 
   function coverageSignature(report) {
     return JSON.stringify(
-      report.map(({ errorCount, exactMatches, id, partialMatches, status }) => ({
+      report.map(({ enabledFlags, errorCount, exactMatches, id, partialMatches, status }) => ({
+        enabledFlags,
         errorCount,
         exactMatches,
         id,
@@ -414,8 +469,9 @@ export function createMaskingEngine({
       state.batches += 1;
       const previousError = state.lastBatchError;
       state.lastBatchError = false;
+      state.enabledFlags = enabledFlagsForHandler(handler, flags);
 
-      if (!handlerEnabled(handler, flags)) {
+      if (state.enabledFlags.length === 0) {
         cleanupSurface(handler, state);
         state.enabled = false;
         continue;
@@ -443,6 +499,7 @@ export function createMaskingEngine({
           }
           return changed;
         },
+        unmark: (element) => unmarkElement(handler, state, element),
         window: windowRef,
       });
 
@@ -553,11 +610,22 @@ export function createMaskingEngine({
     }
 
     for (const record of records) {
-      if (record?.type !== "childList") continue;
-      for (const node of record.addedNodes ?? []) enqueuePendingRoot(node);
-      if ((record.removedNodes?.length ?? 0) > 0) {
-        pendingPrune = true;
-        schedulePendingBatch();
+      if (record?.type === "attributes") {
+        enqueuePendingRoot(record.target);
+        continue;
+      }
+
+      if (record?.type === "characterData") {
+        enqueuePendingRoot(record.target?.parentElement);
+        continue;
+      }
+
+      if (record?.type === "childList") {
+        for (const node of record.addedNodes ?? []) enqueuePendingRoot(node);
+        if ((record.removedNodes?.length ?? 0) > 0) {
+          pendingPrune = true;
+          schedulePendingBatch();
+        }
       }
     }
   }
@@ -593,7 +661,13 @@ export function createMaskingEngine({
     observer = new MutationObserverConstructor(handleMutations);
     active = true;
     try {
-      observer.observe(scope, { childList: true, subtree: true });
+      observer.observe(scope, {
+        attributeFilter: OBSERVED_SEMANTIC_ATTRIBUTES,
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
     } catch (error) {
       active = false;
       observer = null;
@@ -622,6 +696,7 @@ export function createMaskingEngine({
       const state = states.get(handler.id);
       cleanupSurface(handler, state, { scan: true });
       state.enabled = false;
+      state.enabledFlags = [];
       state.lastBatchError = false;
     }
 

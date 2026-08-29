@@ -9,8 +9,8 @@ function collectFromRoots(roots, selector) {
   return matches;
 }
 
-function createHandler({ id, attribute = `data-ss-surface-${id}`, flag = id, process }) {
-  return { attribute, flags: [flag], id, label: id, process };
+function createHandler({ id, attribute = `data-ss-surface-${id}`, flag = id, flags, process }) {
+  return { attribute, flags: flags ?? [flag], id, label: id, process };
 }
 
 function createFrameHarness() {
@@ -122,6 +122,63 @@ test("repeated refreshes do not duplicate marks or evidence", () => {
   engine.stop();
 });
 
+test("aggregate coverage remains partial without per-protection evidence attribution", () => {
+  const target = document.createElement("div");
+  target.className = "message-content";
+  document.body.append(target);
+  const flags = { messageText: true, replies: true };
+  const handler = createHandler({
+    id: "messages",
+    flags: ["messageText", "replies"],
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, ".message-content")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    getProtectionFlags: () => flags,
+  });
+
+  engine.start();
+  let coverage = reportById(engine).get("messages");
+  expect(coverage.status).toBe("Partially protected");
+  expect(coverage.enabledFlags).toEqual(["messageText", "replies"]);
+  expect(coverage.enabledFlagCount).toBe(2);
+  expect(coverage.detail).toContain("evidence is not attributable per protection");
+  expect(Object.isFrozen(engine.getCoverageReport())).toBe(true);
+  expect(Object.isFrozen(coverage)).toBe(true);
+  expect(Object.isFrozen(coverage.enabledFlags)).toBe(true);
+
+  flags.replies = false;
+  engine.refresh();
+  coverage = reportById(engine).get("messages");
+  expect(coverage.status).toBe("Protected");
+  expect(coverage.enabledFlags).toEqual(["messageText"]);
+  expect(coverage.enabledFlagCount).toBe(1);
+  expect(coverage.detail).toContain("Unrecognized candidates cannot be detected");
+
+  target.remove();
+  engine.refresh();
+  coverage = reportById(engine).get("messages");
+  expect(coverage.status).toBe("Not present");
+  expect(coverage.enabledFlags).toEqual(["messageText"]);
+  expect(coverage.detail).toContain(
+    "absence and an unrecognized current variant cannot be distinguished",
+  );
+
+  flags.messageText = false;
+  engine.refresh();
+  coverage = reportById(engine).get("messages");
+  expect(coverage.status).toBe("Disabled");
+  expect(coverage.enabledFlags).toEqual([]);
+  expect(coverage.enabledFlagCount).toBe(0);
+  engine.stop();
+});
+
 test("mutation roots are RAF-batched and bounded overflow coalesces to the scope", async () => {
   const frames = createFrameHarness();
   const processedRoots = [];
@@ -162,6 +219,202 @@ test("mutation roots are RAF-batched and bounded overflow coalesces to the scope
   expect(first.getAttribute(handler.attribute)).toBe("conceal");
   expect(second.getAttribute(handler.attribute)).toBe("conceal");
   engine.stop();
+});
+
+test("a relevant semantic attribute transition is remasked in the next frame", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, '[id^="message-content-"]')) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const target = document.createElement("span");
+  target.id = "plain-content";
+  target.textContent = "Private message";
+  document.body.append(target);
+
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+  expect(target.hasAttribute(handler.attribute)).toBe(false);
+
+  target.id = "message-content-1";
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+
+  frames.flush();
+  expect(target.getAttribute(handler.attribute)).toBe("conceal");
+  engine.stop();
+});
+
+test("an aria-level transition used by category selectors is observed", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "channels",
+    process(roots, context) {
+      for (const element of collectFromRoots(
+        roots,
+        '[role="heading"][aria-level]:not([aria-level="1"])',
+      )) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const target = document.createElement("div");
+  target.setAttribute("role", "heading");
+  target.setAttribute("aria-level", "1");
+  document.body.append(target);
+
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ channels: true }),
+  });
+  engine.start();
+  expect(target.hasAttribute(handler.attribute)).toBe(false);
+
+  target.setAttribute("aria-level", "2");
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+
+  frames.flush();
+  expect(target.getAttribute(handler.attribute)).toBe("conceal");
+  engine.stop();
+});
+
+test("an in-place text update regenerates the alias without changing source text", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "identities",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, ".identity")) {
+        const alias = context.createAlias("user", element.textContent);
+        context.mark(element, "alias", "exact", alias);
+      }
+    },
+  });
+  const target = document.createElement("span");
+  target.className = "identity";
+  target.textContent = "Alice";
+  document.body.append(target);
+
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    aliasRegistry: {
+      alias: (_kind, visibleText) => (visibleText === "Alice" ? "User 01" : "User 02"),
+    },
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ identities: true }),
+  });
+  engine.start();
+  expect(target.getAttribute("data-ss-alias")).toBe("User 01");
+
+  target.firstChild.data = "Bob";
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+
+  frames.flush();
+  expect(target.textContent).toBe("Bob");
+  expect(target.getAttribute("data-ss-alias")).toBe("User 02");
+  engine.stop();
+});
+
+test("semantic attribute and text records share one batch and ignore owned DOM", async () => {
+  const frames = createFrameHarness();
+  let batches = 0;
+  const handler = createHandler({
+    id: "notifications",
+    process(roots, context) {
+      batches += 1;
+      for (const element of collectFromRoots(roots, '[role="status"]')) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const target = document.createElement("span");
+  target.setAttribute("role", "status");
+  target.textContent = "Connecting";
+  const owned = document.createElement("div");
+  owned.setAttribute("data-ss-owned", "settings");
+  const ownedStatus = document.createElement("span");
+  ownedStatus.textContent = "Owned status";
+  owned.append(ownedStatus);
+  document.body.append(target, owned);
+
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ notifications: true }),
+  });
+  engine.start();
+  expect(batches).toBe(1);
+
+  target.setAttribute("aria-live", "polite");
+  target.firstChild.data = "Connected";
+  ownedStatus.setAttribute("role", "status");
+  ownedStatus.firstChild.data = "Still owned";
+  await deliverMutationRecords();
+
+  expect(frames.size).toBe(1);
+  frames.flush();
+  expect(batches).toBe(2);
+  expect(ownedStatus.hasAttribute(handler.attribute)).toBe(false);
+
+  await deliverMutationRecords();
+  expect(frames.size).toBe(0);
+  engine.stop();
+});
+
+test("stop cancels a pending semantic-attribute batch", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, '[id^="message-content-"]')) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const target = document.createElement("span");
+  target.id = "plain-content";
+  document.body.append(target);
+
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  target.id = "message-content-1";
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+
+  engine.stop();
+  expect(frames.size).toBe(0);
+  frames.flush();
+  expect(target.hasAttribute(handler.attribute)).toBe(false);
 });
 
 test("stop cancels pending work, removes owned attributes, and is idempotent", async () => {

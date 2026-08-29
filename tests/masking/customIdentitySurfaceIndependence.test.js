@@ -21,15 +21,46 @@ function setDimensions(element, width, height = width) {
   });
 }
 
-function startEngine(flags) {
+function startEngine(flags, options = {}) {
   const engine = createMaskingEngine({
     document,
     window,
     aliasRegistry: { alias: (kind) => `${kind} alias` },
     getProtectionFlags: () => flags,
+    ...options,
   });
   engine.start();
   return engine;
+}
+
+function createFrameHarness() {
+  let nextId = 1;
+  const callbacks = new Map();
+
+  return {
+    cancel(id) {
+      callbacks.delete(id);
+    },
+    flush() {
+      const pending = [...callbacks.values()];
+      callbacks.clear();
+      for (const callback of pending) callback(0);
+    },
+    get size() {
+      return callbacks.size;
+    },
+    request(callback) {
+      const id = nextId;
+      nextId += 1;
+      callbacks.set(id, callback);
+      return id;
+    },
+  };
+}
+
+async function deliverMutationRecords() {
+  await Promise.resolve();
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
 }
 
 function expectUnmarked(attribute, ...elements) {
@@ -88,6 +119,18 @@ function createChannelFixture() {
   return { category, channel, navigation };
 }
 
+function createChannelHeaderFixture(name) {
+  const main = document.createElement("main");
+  main.setAttribute("role", "main");
+  const header = document.createElement("header");
+  const heading = document.createElement("h1");
+  heading.textContent = name;
+  header.append(heading);
+  main.append(header);
+  document.body.append(main);
+  return { header, heading, main };
+}
+
 function createProfileFixture() {
   const profile = document.createElement("section");
   profile.id = "user-profile-1";
@@ -117,6 +160,7 @@ function createProfileFixture() {
 }
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   document.body.replaceChildren();
 });
 
@@ -170,6 +214,197 @@ test.each([
   expectUnmarked(attribute, fixture.navigation, other);
   engine.stop();
 });
+
+test("channel protection ignores an unrelated settings header without exact row correlation", () => {
+  const settings = document.createElement("main");
+  settings.setAttribute("role", "main");
+  const header = document.createElement("header");
+  const heading = document.createElement("h1");
+  heading.textContent = "My Account";
+  header.append(heading);
+  settings.append(header);
+  const channel = document.createElement("div");
+  channel.setAttribute("data-list-item-id", "channels___cached-channel");
+  channel.textContent = "general";
+  document.body.append(settings, channel);
+
+  const attribute = SURFACE_DEFINITIONS.channels.attribute;
+  const engine = startEngine({ channels: true });
+
+  expect(heading.hasAttribute(attribute)).toBe(false);
+  expect(channel.getAttribute(attribute)).toBe("alias");
+  const coverage = engine.getCoverageReport().find(({ id }) => id === "channels");
+  expect(coverage.status).toBe("Protected");
+  engine.stop();
+});
+
+test("channel protection ignores cached guild rows and categories on a direct-message route", () => {
+  window.history.replaceState(null, "", "/channels/@me/1");
+  const { heading } = createChannelHeaderFixture("secret-channel");
+  const channel = document.createElement("div");
+  channel.setAttribute("data-list-item-id", "channels___cached-channel");
+  channel.textContent = "secret-channel";
+  const category = document.createElement("div");
+  category.setAttribute("data-list-item-id", "channels___cached-category");
+  category.setAttribute("role", "heading");
+  category.textContent = "Private Category";
+  const directMessageRow = document.createElement("a");
+  directMessageRow.setAttribute("data-list-item-id", "private-channels-1");
+  document.body.append(channel, category, directMessageRow);
+
+  const attribute = SURFACE_DEFINITIONS.channels.attribute;
+  const engine = startEngine({ categories: true, channels: true });
+
+  expect(heading.hasAttribute(attribute)).toBe(false);
+  expect(channel.hasAttribute(attribute)).toBe(false);
+  expect(category.hasAttribute(attribute)).toBe(false);
+  const coverage = engine.getCoverageReport().find(({ id }) => id === "channels");
+  expect(coverage.status).toBe("Not present");
+  engine.stop();
+});
+
+test("an empty guild or forum-style view masks its header without message evidence", () => {
+  window.history.replaceState(null, "", "/channels/123/456");
+  const { heading, main } = createChannelHeaderFixture("Project Forum");
+  const emptyFeed = document.createElement("section");
+  emptyFeed.setAttribute("role", "feed");
+  main.append(emptyFeed);
+  const channel = document.createElement("div");
+  channel.setAttribute("data-list-item-id", "channels___456");
+  channel.textContent = "project-forum";
+  document.body.append(channel);
+
+  const attribute = SURFACE_DEFINITIONS.channels.attribute;
+  const engine = startEngine({ channels: true });
+
+  expect(main.querySelector('[data-list-item-id^="chat-messages"]')).toBeNull();
+  expect(heading.getAttribute(attribute)).toBe("alias");
+  expect(channel.getAttribute(attribute)).toBe("alias");
+  engine.stop();
+});
+
+test("a channel row added after the main view re-evaluates the existing header", async () => {
+  const frames = createFrameHarness();
+  const attribute = SURFACE_DEFINITIONS.channels.attribute;
+  const engine = startEngine(
+    { channels: true },
+    {
+      cancelAnimationFrame: (id) => frames.cancel(id),
+      requestAnimationFrame: (callback) => frames.request(callback),
+    },
+  );
+
+  const { heading } = createChannelHeaderFixture("secret-channel");
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+  frames.flush();
+  expect(heading.hasAttribute(attribute)).toBe(false);
+
+  const channel = document.createElement("div");
+  channel.setAttribute("data-list-item-id", "channels___late");
+  channel.textContent = "  secret-channel  ";
+  document.body.append(channel);
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+  frames.flush();
+
+  expect(heading.getAttribute(attribute)).toBe("alias");
+  engine.stop();
+});
+
+test("a channel row declassified in place removes stale row and header evidence", async () => {
+  const frames = createFrameHarness();
+  const { heading } = createChannelHeaderFixture("secret-channel");
+  const channel = document.createElement("div");
+  channel.setAttribute("data-list-item-id", "channels___changing");
+  channel.textContent = "secret-channel";
+  document.body.append(channel);
+
+  const attribute = SURFACE_DEFINITIONS.channels.attribute;
+  const engine = startEngine(
+    { channels: true },
+    {
+      cancelAnimationFrame: (id) => frames.cancel(id),
+      requestAnimationFrame: (callback) => frames.request(callback),
+    },
+  );
+  expect(heading.getAttribute(attribute)).toBe("alias");
+  expect(channel.getAttribute(attribute)).toBe("alias");
+
+  channel.setAttribute("role", "heading");
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+  frames.flush();
+
+  expect(heading.hasAttribute(attribute)).toBe(false);
+  expect(channel.hasAttribute(attribute)).toBe(false);
+  const coverage = engine.getCoverageReport().find(({ id }) => id === "channels");
+  expect(coverage.status).toBe("Not present");
+  engine.stop();
+});
+
+test("a guild-to-DM transition removes stale channel masks", async () => {
+  window.history.replaceState(null, "", "/channels/123/456");
+  const frames = createFrameHarness();
+  const { heading } = createChannelHeaderFixture("secret-channel");
+  const channel = document.createElement("div");
+  channel.setAttribute("data-list-item-id", "channels___456");
+  channel.textContent = "secret-channel";
+  document.body.append(channel);
+
+  const attribute = SURFACE_DEFINITIONS.channels.attribute;
+  const engine = startEngine(
+    { channels: true },
+    {
+      cancelAnimationFrame: (id) => frames.cancel(id),
+      requestAnimationFrame: (callback) => frames.request(callback),
+    },
+  );
+  expect(heading.getAttribute(attribute)).toBe("alias");
+  expect(channel.getAttribute(attribute)).toBe("alias");
+
+  window.history.replaceState(null, "", "/channels/@me/789");
+  const directMessageRow = document.createElement("a");
+  directMessageRow.setAttribute("data-list-item-id", "private-channels-789");
+  document.body.append(directMessageRow);
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+  frames.flush();
+
+  expect(heading.hasAttribute(attribute)).toBe(false);
+  expect(channel.hasAttribute(attribute)).toBe(false);
+  const coverage = engine.getCoverageReport().find(({ id }) => id === "channels");
+  expect(coverage.status).toBe("Not present");
+  engine.stop();
+});
+
+test.each(["dialog", "menu", "listbox"])(
+  "channel protection excludes an h1 inside a %s context",
+  (role) => {
+    window.history.replaceState(null, "", "/channels/123/456");
+    const main = document.createElement("main");
+    const overlay = document.createElement("section");
+    overlay.setAttribute("role", role);
+    const header = document.createElement("header");
+    const heading = document.createElement("h1");
+    heading.textContent = "Overlay title";
+    header.append(heading);
+    overlay.append(header);
+    main.append(overlay);
+
+    const channel = document.createElement("div");
+    channel.setAttribute("data-list-item-id", "channels___456");
+    channel.textContent = "secret-channel";
+    document.body.append(main, channel);
+
+    const attribute = SURFACE_DEFINITIONS.channels.attribute;
+    const engine = startEngine({ channels: true });
+
+    expect(heading.hasAttribute(attribute)).toBe(false);
+    expect(channel.getAttribute(attribute)).toBe("alias");
+    engine.stop();
+  },
+);
 
 test.each([
   ["profiles", { profiles: true }, "name"],

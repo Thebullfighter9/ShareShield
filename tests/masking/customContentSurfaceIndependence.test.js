@@ -5,6 +5,7 @@ import { notificationsHandler } from "../../src/surfaces/notifications.js";
 const MESSAGE_ATTRIBUTE = SURFACE_DEFINITIONS.messages.attribute;
 const MEDIA_ATTRIBUTE = SURFACE_DEFINITIONS.media.attribute;
 const NOTIFICATION_ATTRIBUTE = SURFACE_DEFINITIONS.notifications.attribute;
+const INVITE_ATTRIBUTE = SURFACE_DEFINITIONS.invites.attribute;
 
 function setDimensions(element, width, height = width) {
   Object.defineProperties(element, {
@@ -24,6 +25,36 @@ function startEngine(flags, options = {}) {
   });
   engine.start();
   return engine;
+}
+
+function createFrameHarness() {
+  let nextId = 1;
+  const callbacks = new Map();
+
+  return {
+    cancel(id) {
+      callbacks.delete(id);
+    },
+    flush() {
+      const pending = [...callbacks.values()];
+      callbacks.clear();
+      for (const callback of pending) callback(0);
+    },
+    get size() {
+      return callbacks.size;
+    },
+    request(callback) {
+      const id = nextId;
+      nextId += 1;
+      callbacks.set(id, callback);
+      return id;
+    },
+  };
+}
+
+async function deliverMutationRecords() {
+  await Promise.resolve();
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
 }
 
 function createAccessoriesFixture() {
@@ -122,6 +153,107 @@ test("attachment-only protection requires attachment evidence and leaves ordinar
 });
 
 test.each([
+  ["messageText", "message-content-1", "message-reply-context-1"],
+  ["replies", "message-reply-context-1", "message-content-1"],
+])("%s protection masks only its exact message target", (flag, targetId, neighborId) => {
+  const message = document.createElement("li");
+  message.setAttribute("data-list-item-id", "chat-messages-1");
+  const content = document.createElement("div");
+  content.id = "message-content-1";
+  content.textContent = "Private message";
+  const reply = document.createElement("div");
+  reply.id = "message-reply-context-1";
+  reply.textContent = "Private reply";
+  message.append(content, reply);
+  document.body.append(message);
+
+  const engine = startEngine({ [flag]: true });
+  const target = document.getElementById(targetId);
+  const neighbor = document.getElementById(neighborId);
+
+  expect(target.getAttribute(MESSAGE_ATTRIBUTE)).toBe("conceal");
+  expect(neighbor.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  expect(message.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test("link-only protection leaves its message body and neighboring text visible", () => {
+  const content = document.createElement("div");
+  content.id = "message-content-1";
+  const link = document.createElement("a");
+  link.href = "https://example.com/private-path";
+  link.textContent = "Private link";
+  const neighbor = document.createElement("span");
+  neighbor.textContent = "Visible neighboring text";
+  content.append(link, neighbor);
+  document.body.append(content);
+
+  const engine = startEngine({ links: true });
+
+  expect(link.getAttribute(MESSAGE_ATTRIBUTE)).toBe("conceal");
+  expect(content.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  expect(neighbor.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test.each([
+  ["images", "IMG"],
+  ["videos", "VIDEO"],
+])("%s protection masks only the requested media type", (flag, expectedTag) => {
+  const message = document.createElement("li");
+  message.setAttribute("data-list-item-id", "chat-messages-1");
+  const image = document.createElement("img");
+  const video = document.createElement("video");
+  message.append(image, video);
+  document.body.append(message);
+
+  const engine = startEngine({ [flag]: true });
+  const expected = expectedTag === "IMG" ? image : video;
+  const neighbor = expectedTag === "IMG" ? video : image;
+
+  expect(expected.getAttribute(MEDIA_ATTRIBUTE)).toBe("visual");
+  expect(neighbor.hasAttribute(MEDIA_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test("invite-only protection requires a Discord invite URL", () => {
+  const invite = document.createElement("a");
+  invite.href = "https://discord.gg/example";
+  invite.textContent = "Join private server";
+  const ordinary = document.createElement("a");
+  ordinary.href = "https://example.com/";
+  ordinary.textContent = "Ordinary link";
+  document.body.append(invite, ordinary);
+
+  const engine = startEngine({ invites: true });
+
+  expect(invite.getAttribute(INVITE_ATTRIBUTE)).toBe("conceal");
+  expect(ordinary.hasAttribute(INVITE_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test("QR-only protection requires a square visual inside a dialog", () => {
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  const qr = document.createElement("canvas");
+  setDimensions(qr, 192);
+  qr.width = 192;
+  qr.height = 192;
+  dialog.append(qr);
+  const outside = document.createElement("canvas");
+  setDimensions(outside, 192);
+  outside.width = 192;
+  outside.height = 192;
+  document.body.append(dialog, outside);
+
+  const engine = startEngine({ qrCodes: true });
+
+  expect(qr.getAttribute(INVITE_ATTRIBUTE)).toBe("visual");
+  expect(outside.hasAttribute(INVITE_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test.each([
   ["searchResults", "data-list-item-id", "search-results-1"],
   ["inboxPreviews", "data-list-item-id", "inbox-1"],
   ["pinnedPreviews", "data-list-item-id", "pinned-messages-1"],
@@ -208,10 +340,14 @@ test.each([
 });
 
 test("notifications stay inactive when only another enabling flag is true", () => {
+  const notificationRegion = document.createElement("section");
+  notificationRegion.setAttribute("role", "region");
+  notificationRegion.setAttribute("aria-label", "Notifications");
   const alert = document.createElement("div");
   alert.setAttribute("role", "alert");
   alert.textContent = "Private notification";
-  document.body.append(alert);
+  notificationRegion.append(alert);
+  document.body.append(notificationRegion);
 
   const flags = { inboxPreviews: true, notifications: false };
   const handlerWithSharedEnablement = {
@@ -230,5 +366,122 @@ test("notifications stay inactive when only another enabling flag is true", () =
   flags.notifications = false;
   engine.refresh();
   expect(alert.hasAttribute(NOTIFICATION_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test("notification protection ignores member activity, generic live regions, and form errors", () => {
+  const member = document.createElement("div");
+  member.setAttribute("data-list-item-id", "members-1");
+  const activity = document.createElement("span");
+  activity.setAttribute("role", "status");
+  activity.textContent = "Playing a private game";
+  member.append(activity);
+
+  const genericLiveRegion = document.createElement("div");
+  genericLiveRegion.setAttribute("aria-live", "polite");
+  genericLiveRegion.textContent = "Connection status";
+  const form = document.createElement("form");
+  const label = document.createElement("label");
+  label.htmlFor = "email";
+  label.textContent = "Email";
+  const input = document.createElement("input");
+  input.id = "email";
+  input.setAttribute("aria-describedby", "email-error");
+  const validationAlert = document.createElement("div");
+  validationAlert.id = "email-error";
+  validationAlert.setAttribute("role", "alert");
+  validationAlert.textContent = "Enter a valid email address";
+  form.append(label, input, validationAlert);
+  document.body.append(member, genericLiveRegion, form);
+
+  const engine = startEngine({ notifications: true });
+
+  expect(activity.hasAttribute(NOTIFICATION_ATTRIBUTE)).toBe(false);
+  expect(genericLiveRegion.hasAttribute(NOTIFICATION_ATTRIBUTE)).toBe(false);
+  expect(validationAlert.hasAttribute(NOTIFICATION_ATTRIBUTE)).toBe(false);
+  const coverage = engine.getCoverageReport().find(({ id }) => id === "notifications");
+  expect(coverage.status).toBe("Not present");
+  engine.stop();
+});
+
+test.each([
+  ["main", "main", null, null],
+  ["navigation", "nav", null, null],
+  ["dialog", "section", "role", "dialog"],
+  ["data list", "section", "data-list-id", "members"],
+  ["profile", "section", "id", "user-profile-1"],
+  ["account panel", "section", "id", "account-panel"],
+])(
+  "a role alert inside a %s context is not treated as a notification",
+  (_label, tag, name, value) => {
+    const container = document.createElement(tag);
+    if (name) container.setAttribute(name, value);
+    const alert = document.createElement("div");
+    alert.setAttribute("role", "alert");
+    alert.textContent = "Context-specific alert";
+    container.append(alert);
+    document.body.append(container);
+
+    const engine = startEngine({ notifications: true });
+
+    expect(alert.hasAttribute(NOTIFICATION_ATTRIBUTE)).toBe(false);
+    engine.stop();
+  },
+);
+
+test("a localized top-level notification stack conceals its meaningful alert", () => {
+  const notificationStack = document.createElement("section");
+  notificationStack.setAttribute("role", "region");
+  notificationStack.setAttribute("aria-label", "Benachrichtigungen");
+  const alert = document.createElement("div");
+  alert.setAttribute("role", "alert");
+  alert.textContent = "Alice hat eine Nachricht gesendet";
+  notificationStack.append(alert);
+  document.body.append(notificationStack);
+
+  const engine = startEngine({ notifications: true });
+
+  expect(alert.getAttribute(NOTIFICATION_ATTRIBUTE)).toBe("conceal");
+  const coverage = engine.getCoverageReport().find(({ id }) => id === "notifications");
+  expect(coverage.status).toBe("Protected");
+  engine.stop();
+});
+
+test("a meaningful standalone top-level alert is treated as an in-client notification", () => {
+  const alert = document.createElement("div");
+  alert.setAttribute("role", "alert");
+  alert.textContent = "Alice sent a private message";
+  document.body.append(alert);
+
+  const engine = startEngine({ notifications: true });
+
+  expect(alert.getAttribute(NOTIFICATION_ATTRIBUTE)).toBe("conceal");
+  engine.stop();
+});
+
+test("a standalone alert declassified in place removes stale notification evidence", async () => {
+  const frames = createFrameHarness();
+  const alert = document.createElement("div");
+  alert.setAttribute("role", "alert");
+  alert.textContent = "Alice sent a private message";
+  document.body.append(alert);
+
+  const engine = startEngine(
+    { notifications: true },
+    {
+      cancelAnimationFrame: (id) => frames.cancel(id),
+      requestAnimationFrame: (callback) => frames.request(callback),
+    },
+  );
+  expect(alert.getAttribute(NOTIFICATION_ATTRIBUTE)).toBe("conceal");
+
+  alert.setAttribute("role", "status");
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+  frames.flush();
+
+  expect(alert.hasAttribute(NOTIFICATION_ATTRIBUTE)).toBe(false);
+  const coverage = engine.getCoverageReport().find(({ id }) => id === "notifications");
+  expect(coverage.status).toBe("Not present");
   engine.stop();
 });

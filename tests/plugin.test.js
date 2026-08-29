@@ -199,6 +199,61 @@ describe("ShareShield BetterDiscord lifecycle", () => {
     plugin.stop();
   });
 
+  test("a repeated panic keydown cannot dismiss the privacy screen", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const plugin = new ShareShield();
+    plugin.start();
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        altKey: true,
+        bubbles: true,
+        code: "KeyX",
+        ctrlKey: true,
+      }),
+    );
+    expect(document.documentElement.classList.contains("ss-panic")).toBe(true);
+    expect(document.querySelector("[data-ss-panic-screen]")).not.toBeNull();
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        altKey: true,
+        bubbles: true,
+        code: "KeyX",
+        ctrlKey: true,
+        repeat: true,
+      }),
+    );
+    expect(document.documentElement.classList.contains("ss-panic")).toBe(true);
+    expect(document.querySelector("[data-ss-panic-screen]")).not.toBeNull();
+    plugin.stop();
+  });
+
+  test("startup and alias reset each perform one synchronous full masking pass", () => {
+    const harness = createBetterDiscordHarness();
+    harness.storage.set("settings", { startProtected: true });
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+
+    const username = document.createElement("span");
+    username.id = "message-username-456";
+    username.textContent = "Visible Name";
+    document.body.append(username);
+
+    const plugin = new ShareShield();
+    plugin.start();
+
+    expect(username.getAttribute("data-ss-surface-identities")).toBe("alias");
+    const startupBatches = plugin._masking.getCoverageReport().map(({ batches }) => batches);
+    expect(new Set(startupBatches)).toEqual(new Set([1]));
+
+    plugin.resetAliases();
+    const resetBatches = plugin._masking.getCoverageReport().map(({ batches }) => batches);
+    expect(resetBatches).toEqual(startupBatches.map((batches) => batches + 1));
+    expect(username.getAttribute("data-ss-surface-identities")).toBe("alias");
+    plugin.stop();
+  });
+
   test("persistent storage contains configuration only", () => {
     const harness = createBetterDiscordHarness();
     vi.stubGlobal("BdApi", harness.BdApiMock);
@@ -240,6 +295,63 @@ describe("ShareShield BetterDiscord lifecycle", () => {
     expect(plugin.getSnapshot().effective.identities).toBe(true);
     expect(plugin.getSnapshot().effective.messageText).toBe(false);
 
+    plugin.stop();
+  });
+
+  test("snapshot listeners cannot mutate state observed by later listeners", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const plugin = new ShareShield();
+    plugin.start();
+
+    const mutationResults = [];
+    let firstSnapshot;
+    let secondSnapshot;
+    const firstListener = vi.fn((snapshot) => {
+      firstSnapshot = snapshot;
+      mutationResults.push(
+        Reflect.set(snapshot, "active", true),
+        Reflect.set(snapshot.settings, "preset", "full"),
+        Reflect.set(snapshot.settings.customOverrides, "identities", false),
+        Reflect.set(snapshot.settings.hotkeys, "toggle", "KeyZ"),
+        Reflect.set(snapshot.settings.experimental, "screenShareDetection", true),
+        Reflect.set(snapshot.effective, "identities", false),
+        Reflect.set(snapshot.coverage[0], "status", "Corrupted"),
+      );
+    });
+    const secondListener = vi.fn((snapshot) => {
+      secondSnapshot = snapshot;
+    });
+    plugin.subscribe(firstListener);
+    plugin.subscribe(secondListener);
+
+    plugin.setStartProtected(true);
+
+    expect(firstListener).toHaveBeenCalledOnce();
+    expect(secondListener).toHaveBeenCalledOnce();
+    expect(secondSnapshot).toBe(firstSnapshot);
+    expect(mutationResults).toEqual(Array(7).fill(false));
+    expect(secondSnapshot.active).toBe(false);
+    expect(secondSnapshot.settings.preset).toBe("screenshot");
+    expect(secondSnapshot.settings.customOverrides).toEqual({});
+    expect(secondSnapshot.settings.hotkeys.toggle).toBe("Ctrl+Alt+KeyP");
+    expect(secondSnapshot.settings.experimental.screenShareDetection).toBe(false);
+    expect(secondSnapshot.effective.identities).toBe(true);
+    expect(secondSnapshot.coverage[0].status).not.toBe("Corrupted");
+    expect(secondSnapshot.settings.startProtected).toBe(true);
+
+    expect(Object.isFrozen(secondSnapshot)).toBe(true);
+    expect(Object.isFrozen(secondSnapshot.settings)).toBe(true);
+    expect(Object.isFrozen(secondSnapshot.settings.customOverrides)).toBe(true);
+    expect(Object.isFrozen(secondSnapshot.settings.hotkeys)).toBe(true);
+    expect(Object.isFrozen(secondSnapshot.settings.experimental)).toBe(true);
+    expect(Object.isFrozen(secondSnapshot.effective)).toBe(true);
+    expect(Object.isFrozen(secondSnapshot.coverage)).toBe(true);
+    expect(
+      secondSnapshot.coverage.every(
+        (entry) => Object.isFrozen(entry) && Object.isFrozen(entry.enabledFlags),
+      ),
+    ).toBe(true);
     plugin.stop();
   });
 
