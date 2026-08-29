@@ -7,7 +7,7 @@ ShareShield is a BetterDiscord privacy add-on for screenshots, recordings, strea
 - A compact shield control beside Discord's Inbox and Help buttons, with movable corner fallbacks.
 - One-click Screenshot, Full Privacy, and Streaming modes.
 - Session aliases such as `User 01`, `Server A`, `Channel 01`, and `DM 01`.
-- Separate controls for names, avatars, servers, channels, DMs, messages, media, profiles, notifications, invites, and account details.
+- Separate controls for names, avatars, roles, servers, channels, DMs, search, messages, media, profiles, notifications, invites, and account details.
 - Hold-to-reveal for quick checks and a panic screen for instant cover.
 - Custom hotkeys, startup behavior, button position, and a live coverage view.
 - Full cleanup when the add-on is disabled.

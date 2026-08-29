@@ -1,5 +1,6 @@
 import { createMaskingEngine } from "../../src/masking/createMaskingEngine.js";
 import { SURFACE_DEFINITIONS } from "../../src/masking/constants.js";
+import { resolveProtection } from "../../src/core/settings.js";
 
 function setDimensions(element, width, height = width) {
   Object.defineProperties(element, {
@@ -44,6 +45,7 @@ function enabledFlags() {
     profiles: true,
     qrCodes: true,
     replies: true,
+    roles: true,
     searchResults: true,
     serverIcons: true,
     servers: true,
@@ -201,6 +203,68 @@ test("preview-only flags produce honest partial message coverage", () => {
 
   expect(preview.getAttribute(SURFACE_DEFINITIONS.messages.attribute)).toBe("conceal");
   expect(coverageMap(engine).get("messages").status).toBe("Partially protected");
+  engine.stop();
+});
+
+test("the Full preset covers the reported tooltip, Live Now, role, and search surfaces", () => {
+  const server = document.createElement("div");
+  server.setAttribute("data-list-item-id", "guildsnav___full");
+  server.setAttribute("aria-describedby", "full-guild-tooltip");
+  server.textContent = "Cyberleak";
+  const serverIcon = document.createElement("img");
+  setDimensions(serverIcon, 48);
+  server.append(serverIcon);
+  const tooltip = document.createElement("div");
+  tooltip.id = "full-guild-tooltip";
+  tooltip.setAttribute("role", "tooltip");
+  tooltip.textContent = "Cyberleak";
+
+  const liveRegion = document.createElement("section");
+  liveRegion.setAttribute("role", "region");
+  liveRegion.setAttribute("aria-label", "Live Now");
+  const liveCard = document.createElement("article");
+  liveCard.setAttribute("aria-labelledby", "full-live-name");
+  liveCard.setAttribute("aria-describedby", "full-live-status");
+  const liveAvatar = document.createElement("img");
+  setDimensions(liveAvatar, 40);
+  const liveName = document.createElement("h3");
+  liveName.id = "full-live-name";
+  liveName.textContent = "Private Streamer";
+  const liveStatus = document.createElement("span");
+  liveStatus.id = "full-live-status";
+  liveStatus.setAttribute("role", "status");
+  liveStatus.textContent = "Streaming";
+  liveCard.append(liveAvatar, liveName, liveStatus);
+  liveRegion.append(liveCard);
+
+  const members = document.createElement("div");
+  members.setAttribute("data-list-id", "members-full");
+  const roleHeading = document.createElement("div");
+  roleHeading.setAttribute("role", "button");
+  roleHeading.setAttribute("aria-expanded", "true");
+  roleHeading.textContent = "Secret Role — 1";
+  const member = document.createElement("div");
+  member.setAttribute("data-list-item-id", "members-full___user");
+  members.append(roleHeading, member);
+
+  const search = document.createElement("button");
+  search.type = "button";
+  search.setAttribute("aria-label", "Search Cyberleak");
+  search.textContent = "Search Cyberleak";
+  document.body.append(server, tooltip, liveRegion, members, search);
+
+  const engine = createMaskingEngine({
+    document,
+    window,
+    aliasRegistry: { alias: (category) => `${category}-alias` },
+    getProtectionFlags: () => resolveProtection({ preset: "full" }),
+  });
+  engine.start();
+
+  expect(tooltip.getAttribute(SURFACE_DEFINITIONS.servers.attribute)).toBe("alias");
+  expect(liveRegion.getAttribute(SURFACE_DEFINITIONS.identities.attribute)).toBe("conceal");
+  expect(roleHeading.getAttribute(SURFACE_DEFINITIONS.identities.attribute)).toBe("conceal");
+  expect(search.getAttribute(SURFACE_DEFINITIONS.messages.attribute)).toBe("conceal");
   engine.stop();
 });
 

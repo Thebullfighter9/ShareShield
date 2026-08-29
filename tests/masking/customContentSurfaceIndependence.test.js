@@ -313,6 +313,85 @@ test("all preview flags allow an honest partial fallback for a generic preview s
   engine.stop();
 });
 
+test("search protection masks the search control without changing its source value", () => {
+  const search = document.createElement("form");
+  search.setAttribute("role", "search");
+  const input = document.createElement("input");
+  input.type = "search";
+  input.setAttribute("role", "searchbox");
+  input.setAttribute("aria-label", "Search");
+  input.placeholder = "Search Cyberleak";
+  input.value = "cyberleak";
+  search.append(input);
+  document.body.append(search);
+
+  const engine = startEngine({ searchResults: true });
+
+  expect(search.getAttribute(MESSAGE_ATTRIBUTE)).toBe("conceal");
+  expect(input.getAttribute(MESSAGE_ATTRIBUTE)).toBe("conceal");
+  expect(input.value).toBe("cyberleak");
+  expect(input.placeholder).toBe("Search Cyberleak");
+  expect(input.getAttribute("aria-label")).toBe("Search");
+  engine.stop();
+  expect(search.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  expect(input.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+});
+
+test("search protection covers a collapsed server-scoped search prompt", () => {
+  const prompt = document.createElement("button");
+  prompt.type = "button";
+  prompt.setAttribute("aria-label", "Search Cyberleak");
+  prompt.textContent = "Search Cyberleak";
+  const ordinary = document.createElement("button");
+  ordinary.type = "button";
+  ordinary.setAttribute("aria-label", "Help");
+  ordinary.textContent = "Help";
+  document.body.append(prompt, ordinary);
+
+  const engine = startEngine({ searchResults: true });
+
+  expect(prompt.getAttribute(MESSAGE_ATTRIBUTE)).toBe("conceal");
+  expect(ordinary.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test("an ordinary text input is not treated as Discord search chrome", () => {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.setAttribute("aria-label", "Display name");
+  input.value = "Private name";
+  document.body.append(input);
+
+  const engine = startEngine({ searchResults: true });
+
+  expect(input.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
+test("a reused search input is unmasked after its search semantics are removed", async () => {
+  const frames = createFrameHarness();
+  const input = document.createElement("input");
+  input.type = "search";
+  input.value = "private query";
+  document.body.append(input);
+  const engine = startEngine(
+    { searchResults: true },
+    {
+      cancelAnimationFrame: (id) => frames.cancel(id),
+      requestAnimationFrame: (callback) => frames.request(callback),
+    },
+  );
+  expect(input.getAttribute(MESSAGE_ATTRIBUTE)).toBe("conceal");
+
+  input.type = "text";
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+  frames.flush();
+
+  expect(input.hasAttribute(MESSAGE_ATTRIBUTE)).toBe(false);
+  engine.stop();
+});
+
 test.each([
   ["gifs", "gif"],
   ["stickers", "sticker"],

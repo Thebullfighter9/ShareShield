@@ -14,6 +14,7 @@ const MAX_ALIAS_LENGTH = 80;
 const OBSERVED_SEMANTIC_ATTRIBUTES = Object.freeze([
   "aria-describedby",
   "aria-expanded",
+  "aria-haspopup",
   "aria-hidden",
   "aria-label",
   "aria-labelledby",
@@ -21,15 +22,19 @@ const OBSERVED_SEMANTIC_ATTRIBUTES = Object.freeze([
   "aria-live",
   "data-list-id",
   "data-list-item-id",
+  "data-dnd-name",
   "datetime",
   "download",
   "height",
   "href",
   "id",
   "poster",
+  "placeholder",
   "role",
   "src",
   "srcset",
+  "type",
+  "title",
   "width",
 ]);
 const VALID_MODES = new Set(Object.values(MASK_MODES));
@@ -654,6 +659,15 @@ export function createMaskingEngine({
     }
   }
 
+  function nodeHasMaskedAncestor(node) {
+    if (!isElement(node)) return false;
+    try {
+      return Boolean(node.closest(maskingSelector));
+    } catch {
+      return true;
+    }
+  }
+
   function handleMutations(records) {
     if (!active || (!Array.isArray(records) && typeof records?.[Symbol.iterator] !== "function")) {
       return;
@@ -686,6 +700,7 @@ export function createMaskingEngine({
     }
 
     const enqueuedCompactTargets = new Set();
+    const removalTargetMaskContexts = new Map();
     for (const record of mutationRecords) {
       if (record?.type === "attributes") {
         if (maskingAttributes.includes(record.attributeName)) {
@@ -707,6 +722,7 @@ export function createMaskingEngine({
       if (record?.type === "childList") {
         const addedNodes = [...(record.addedNodes ?? [])];
         const removedNodes = [...(record.removedNodes ?? [])];
+        const removedContainsMask = removedNodes.some((node) => removedNodeContainsMask(node));
         if (additionsCoalesceToScope) {
           // The scope already represents every addition in this observer delivery.
         } else if (compactTargets.has(record.target)) {
@@ -717,7 +733,23 @@ export function createMaskingEngine({
         } else {
           for (const node of addedNodes) enqueuePendingRoot(node);
         }
-        if (removedNodes.some((node) => removedNodeContainsMask(node))) {
+        let targetMaskContext = false;
+        if (removedNodes.length > 0 && !removedContainsMask) {
+          if (removalTargetMaskContexts.has(record.target)) {
+            targetMaskContext = removalTargetMaskContexts.get(record.target);
+          } else {
+            targetMaskContext =
+              nodeHasMaskedAncestor(record.target) ||
+              (record.target !== scope && removedNodeContainsMask(record.target));
+            removalTargetMaskContexts.set(record.target, targetMaskContext);
+          }
+        }
+        const targetTouchesMask =
+          removedNodes.length > 0 && (removedContainsMask || targetMaskContext);
+        if (targetTouchesMask) {
+          enqueuePendingRoot(record.target);
+        }
+        if (removedContainsMask) {
           pendingPrune = true;
           schedulePendingBatch();
         }

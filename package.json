@@ -1,6 +1,6 @@
 {
   "name": "shareshield-betterdiscord",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "A local visual privacy mode for the Discord desktop client through BetterDiscord.",
   "private": true,
   "main": "dist/ShareShield.plugin.js",

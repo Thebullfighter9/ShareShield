@@ -1,6 +1,6 @@
 import { normalizeHotkey } from "./hotkeys.js";
 
-export const SETTINGS_VERSION = 1;
+export const SETTINGS_VERSION = 2;
 
 export const PROTECTION_KEYS = Object.freeze([
   "identities",
@@ -12,6 +12,7 @@ export const PROTECTION_KEYS = Object.freeze([
   "directMessages",
   "notifications",
   "activities",
+  "roles",
   "connectedAccounts",
   "profiles",
   "accountPanel",
@@ -55,6 +56,7 @@ const screenshotPreset = {
   directMessages: true,
   notifications: true,
   activities: true,
+  roles: true,
   connectedAccounts: true,
   accountPanel: true,
 };

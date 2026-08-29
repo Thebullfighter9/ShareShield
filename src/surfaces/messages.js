@@ -2,6 +2,7 @@ import { MASK_MODES, SURFACE_DEFINITIONS } from "../masking/constants.js";
 import {
   collectMatches,
   hasMeaningfulContent,
+  isElement,
   isPluginOwned,
   normalizedVisibleText,
 } from "./helpers.js";
@@ -12,6 +13,25 @@ const MESSAGE_REPLY_SELECTOR = '[id^="message-reply-context-"]';
 const MESSAGE_ACCESSORIES_SELECTOR = '[id^="message-accessories-"]';
 const PREVIEW_MESSAGE_SELECTORS = Object.freeze([MESSAGE_CONTENT_SELECTOR, MESSAGE_REPLY_SELECTOR]);
 const ATTACHMENT_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+const SEARCH_CONTROL_EXACT_SELECTORS = Object.freeze([
+  '[role="searchbox"]',
+  'input[type="search"]',
+]);
+const SEARCH_CONTROL_PARTIAL_SELECTORS = Object.freeze([
+  '[role="search"]',
+  'input[aria-label^="Search" i]',
+  'input[placeholder^="Search" i]',
+  'button[aria-label^="Search" i]',
+  '[role="button"][aria-label^="Search" i]',
+  '[role="combobox"][aria-label^="Search" i]',
+]);
+const SEARCH_CHROME_SELECTORS = Object.freeze([
+  ...SEARCH_CONTROL_EXACT_SELECTORS,
+  ...SEARCH_CONTROL_PARTIAL_SELECTORS,
+]);
+const SEARCH_CHROME_SELECTOR = SEARCH_CHROME_SELECTORS.join(",");
+const SEARCH_CHROME_MARKS = new WeakSet();
+const SEARCH_CHROME_CONFIDENCE = new WeakMap();
 
 const PREVIEW_CLASSIFIERS = Object.freeze([
   Object.freeze({
@@ -179,6 +199,44 @@ function markPreviewContent(roots, context) {
   }
 }
 
+function markSearchChrome(roots, context) {
+  if (!context.flags.searchResults) return;
+
+  const candidates = collectMatches(roots, SEARCH_CHROME_SELECTOR);
+  for (const root of roots) {
+    if (!isElement(root)) continue;
+    for (let current = root; current; current = current.parentElement) {
+      if (SEARCH_CHROME_MARKS.has(current)) candidates.add(current);
+    }
+    for (const marked of collectMatches([root], `[${definition.attribute}]`)) {
+      if (SEARCH_CHROME_MARKS.has(marked)) candidates.add(marked);
+    }
+  }
+
+  for (const candidate of candidates) {
+    const exact = SEARCH_CONTROL_EXACT_SELECTORS.some((selector) => candidate.matches?.(selector));
+    const partial = SEARCH_CONTROL_PARTIAL_SELECTORS.some((selector) =>
+      candidate.matches?.(selector),
+    );
+    const nextConfidence = exact ? "exact" : partial ? "partial" : null;
+    const wasMarked = SEARCH_CHROME_MARKS.has(candidate);
+    if (isPluginOwned(candidate) || !nextConfidence) {
+      if (wasMarked) context.unmark(candidate);
+      SEARCH_CHROME_MARKS.delete(candidate);
+      SEARCH_CHROME_CONFIDENCE.delete(candidate);
+      continue;
+    }
+
+    if (wasMarked && SEARCH_CHROME_CONFIDENCE.get(candidate) !== nextConfidence) {
+      context.unmark(candidate);
+    }
+
+    context.mark(candidate, MASK_MODES.CONCEAL, nextConfidence);
+    SEARCH_CHROME_MARKS.add(candidate);
+    SEARCH_CHROME_CONFIDENCE.set(candidate, nextConfidence);
+  }
+}
+
 export const messagesHandler = Object.freeze({
   ...definition,
   process(roots, context) {
@@ -206,6 +264,7 @@ export const messagesHandler = Object.freeze({
       markMatches(roots, `${MESSAGE_CONTENT_SELECTOR} a[href]`, "exact", context);
     }
 
+    markSearchChrome(roots, context);
     markPreviewContent(roots, context);
   },
 });

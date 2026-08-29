@@ -23,6 +23,7 @@ const EXPECTED_PROTECTION_KEYS = [
   "directMessages",
   "notifications",
   "activities",
+  "roles",
   "connectedAccounts",
   "profiles",
   "accountPanel",
@@ -56,6 +57,7 @@ describe("settings protection contracts", () => {
   it("defines conservative screenshot, full, streaming, and custom presets", () => {
     expect(PRESETS.screenshot.identities).toBe(true);
     expect(PRESETS.screenshot.accountPanel).toBe(true);
+    expect(PRESETS.screenshot.roles).toBe(true);
     expect(PRESETS.screenshot.messageText).toBe(false);
     expect(PRESETS.screenshot.profiles).toBe(false);
     expect(Object.values(PRESETS.full).every(Boolean)).toBe(true);
@@ -130,6 +132,17 @@ describe("settings normalization and migration", () => {
     });
     expect(normalized).not.toHaveProperty("runtime");
     expect(normalized).not.toHaveProperty("aliases");
+  });
+
+  it("keeps a version-one Custom configuration conservative for the new roles switch", () => {
+    const settings = normalizeSettings({
+      version: 1,
+      preset: "custom",
+      customOverrides: { identities: true },
+    });
+
+    expect(settings.customOverrides).toEqual({ identities: true });
+    expect(resolveProtection(settings).roles).toBe(false);
   });
 
   it("supports deliberately disabled hotkeys without accepting malformed chords", () => {

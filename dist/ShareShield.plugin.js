@@ -1,7 +1,7 @@
 /**
  * @name ShareShield
  * @author Thebullfighter9
- * @version 1.0.1
+ * @version 1.0.2
  * @description Adds local, reversible visual privacy masks for screenshots, recordings, and screen sharing.
  */
 /******/ (() => {
@@ -631,7 +631,7 @@
       /* harmony import */ var _hotkeys_js__WEBPACK_IMPORTED_MODULE_0__ =
         __webpack_require__("./src/core/hotkeys.js");
 
-      const SETTINGS_VERSION = 1;
+      const SETTINGS_VERSION = 2;
 
       const PROTECTION_KEYS = Object.freeze([
         "identities",
@@ -643,6 +643,7 @@
         "directMessages",
         "notifications",
         "activities",
+        "roles",
         "connectedAccounts",
         "profiles",
         "accountPanel",
@@ -686,6 +687,7 @@
         directMessages: true,
         notifications: true,
         activities: true,
+        roles: true,
         connectedAccounts: true,
         accountPanel: true,
       };
@@ -961,7 +963,7 @@
           "identities",
           "Identities",
           "data-ss-surface-identities",
-          ["identities", "avatars", "activities"],
+          ["identities", "avatars", "activities", "roles"],
         ],
         ["servers", "Servers", "data-ss-surface-servers", ["servers", "serverIcons"]],
         ["channels", "Channels", "data-ss-surface-channels", ["categories", "channels"]],
@@ -997,7 +999,7 @@
           "profiles",
           "Profiles",
           "data-ss-surface-profiles",
-          ["profiles", "activities", "connectedAccounts"],
+          ["profiles", "activities", "connectedAccounts", "roles"],
         ],
         [
           "accountControls",
@@ -1071,6 +1073,7 @@
       const OBSERVED_SEMANTIC_ATTRIBUTES = Object.freeze([
         "aria-describedby",
         "aria-expanded",
+        "aria-haspopup",
         "aria-hidden",
         "aria-label",
         "aria-labelledby",
@@ -1078,15 +1081,19 @@
         "aria-live",
         "data-list-id",
         "data-list-item-id",
+        "data-dnd-name",
         "datetime",
         "download",
         "height",
         "href",
         "id",
         "poster",
+        "placeholder",
         "role",
         "src",
         "srcset",
+        "type",
+        "title",
         "width",
       ]);
       const VALID_MODES = new Set(
@@ -1764,6 +1771,15 @@
           }
         }
 
+        function nodeHasMaskedAncestor(node) {
+          if (!isElement(node)) return false;
+          try {
+            return Boolean(node.closest(maskingSelector));
+          } catch {
+            return true;
+          }
+        }
+
         function handleMutations(records) {
           if (
             !active ||
@@ -1799,6 +1815,7 @@
           }
 
           const enqueuedCompactTargets = new Set();
+          const removalTargetMaskContexts = new Map();
           for (const record of mutationRecords) {
             if (record?.type === "attributes") {
               if (maskingAttributes.includes(record.attributeName)) {
@@ -1820,6 +1837,9 @@
             if (record?.type === "childList") {
               const addedNodes = [...(record.addedNodes ?? [])];
               const removedNodes = [...(record.removedNodes ?? [])];
+              const removedContainsMask = removedNodes.some((node) =>
+                removedNodeContainsMask(node),
+              );
               if (additionsCoalesceToScope) {
                 // The scope already represents every addition in this observer delivery.
               } else if (compactTargets.has(record.target)) {
@@ -1830,7 +1850,23 @@
               } else {
                 for (const node of addedNodes) enqueuePendingRoot(node);
               }
-              if (removedNodes.some((node) => removedNodeContainsMask(node))) {
+              let targetMaskContext = false;
+              if (removedNodes.length > 0 && !removedContainsMask) {
+                if (removalTargetMaskContexts.has(record.target)) {
+                  targetMaskContext = removalTargetMaskContexts.get(record.target);
+                } else {
+                  targetMaskContext =
+                    nodeHasMaskedAncestor(record.target) ||
+                    (record.target !== scope && removedNodeContainsMask(record.target));
+                  removalTargetMaskContexts.set(record.target, targetMaskContext);
+                }
+              }
+              const targetTouchesMask =
+                removedNodes.length > 0 && (removedContainsMask || targetMaskContext);
+              if (targetTouchesMask) {
+                enqueuePendingRoot(record.target);
+              }
+              if (removedContainsMask) {
                 pendingPrune = true;
                 schedulePendingBatch();
               }
@@ -2791,16 +2827,86 @@
       );
       /* harmony import */ var _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ =
         __webpack_require__("./src/surfaces/profileContainers.js");
+      /* harmony import */ var _profileRoles_js__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(
+        "./src/surfaces/profileRoles.js",
+      );
 
       const definition =
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH.identities;
-      const MEMBER_SELECTOR = '[data-list-item-id^="members-"]';
+      const MEMBER_SELECTOR =
+        '[data-list-item-id^="members-"]:not([data-list-item-id^="members-role-"])';
       const MESSAGE_SELECTOR = '[data-list-item-id^="chat-messages"]';
       const COMPACT_VISUAL_SELECTORS = [
         "img",
         "canvas",
         'svg[role="img"]:not([aria-hidden="true"])',
       ];
+      const COMPACT_VISUAL_SELECTOR = COMPACT_VISUAL_SELECTORS.join(",");
+      const HEADING_SELECTOR = '[role="heading"],h1,h2,h3,h4,h5,h6';
+      const IDENTITY_TARGET_SELECTOR = [
+        '[role="heading"]',
+        "header h1",
+        "header h2",
+        "header h3",
+        "header h4",
+        "header h5",
+        "header h6",
+      ].join(",");
+      const ACTIVITY_TARGET_SELECTOR = [
+        '[role="status"]',
+        '[aria-live]:not([aria-live="off"])',
+        "time[datetime]",
+      ].join(",");
+      const LIVE_REGION_CONTAINERS = Object.freeze([
+        "section",
+        "aside",
+        '[role="region"]',
+        '[role="complementary"]',
+        '[role="list"]',
+      ]);
+      const LIVE_REGION_SELECTOR = LIVE_REGION_CONTAINERS.join(",");
+      const LIVE_CARD_SELECTORS = Object.freeze([
+        '[data-list-item-id^="live-now-"]',
+        '[data-list-item-id^="active-now-"]',
+        '[data-list-item-id^="now-playing-"]',
+        "article",
+        '[role="article"]',
+        '[role="listitem"]',
+        "[aria-labelledby][aria-describedby]",
+        '[role="button"][aria-labelledby]',
+      ]);
+      const LIVE_CARD_SELECTOR = LIVE_CARD_SELECTORS.join(",");
+      const MEMBER_LIST_SELECTORS = Object.freeze([
+        '[data-list-id^="members"]',
+        '[role="list"][id^="members-"]',
+      ]);
+      const MEMBER_LIST_SELECTOR = MEMBER_LIST_SELECTORS.join(",");
+      const MEMBER_ROLE_EXACT_SELECTORS = Object.freeze([
+        '[data-list-item-id^="member-role-"]',
+        '[data-list-item-id^="members-role-"]',
+      ]);
+      const MEMBER_ROLE_HEURISTIC_SELECTORS = Object.freeze([
+        "button[aria-expanded]",
+        '[role="button"][aria-expanded]',
+        '[role="heading"][aria-expanded]',
+        "h1[aria-label]",
+        "h2[aria-label]",
+        "h3[aria-label]",
+        "h4[aria-label]",
+        "h5[aria-label]",
+        "h6[aria-label]",
+      ]);
+      const MEMBER_ROLE_SELECTORS = Object.freeze([
+        ...MEMBER_ROLE_EXACT_SELECTORS,
+        ...MEMBER_ROLE_HEURISTIC_SELECTORS,
+      ]);
+      const MEMBER_ROLE_SELECTOR = MEMBER_ROLE_SELECTORS.join(",");
+      const LIVE_REGION_LABELS = new Set(["active now", "live now"]);
+      const LIVE_NOW_MARK_OWNER = new WeakMap();
+      const LIVE_NOW_REGIONS = new WeakSet();
+      const LIVE_NOW_REGION_STATE = new WeakMap();
+      const MEMBER_ROLE_MARKS = new WeakSet();
+      const MEMBER_ROLE_CONFIDENCE = new WeakMap();
 
       function collectContainers(roots, selectors) {
         const selectorList = Array.isArray(selectors) ? selectors : [selectors];
@@ -2838,18 +2944,324 @@
         return matches;
       }
 
+      function normalizedLabel(value) {
+        return String(value ?? "")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .toLowerCase();
+      }
+
+      function hasLiveSemanticId(element) {
+        return ["data-list-id", "data-list-item-id", "id"].some((attribute) => {
+          const value = normalizedLabel(element.getAttribute?.(attribute));
+          return ["active-now", "live-now", "now-playing"].some(
+            (token) =>
+              value === token || value.startsWith(`${token}-`) || value.includes(`-${token}-`),
+          );
+        });
+      }
+
+      function liveRegionConfidence(element) {
+        if (hasLiveSemanticId(element)) return "exact";
+        if (LIVE_REGION_LABELS.has(normalizedLabel(element.getAttribute?.("aria-label")))) {
+          return "partial";
+        }
+
+        for (const label of referencedElements(element, "aria-labelledby")) {
+          if (
+            LIVE_REGION_LABELS.has(
+              normalizedLabel(
+                (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(
+                  label,
+                ),
+              ),
+            )
+          )
+            return "partial";
+        }
+
+        if (!element.matches?.('aside, [role="region"], [role="complementary"]')) return null;
+        for (const heading of (0,
+        _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [element],
+          HEADING_SELECTOR,
+        )) {
+          if (
+            LIVE_REGION_LABELS.has(
+              normalizedLabel(
+                (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(
+                  heading,
+                ),
+              ),
+            )
+          )
+            return "partial";
+        }
+
+        return null;
+      }
+
+      function collectLiveRegions(roots, outermost = false) {
+        const recognized = [];
+        const containers = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          LIVE_REGION_SELECTOR,
+        );
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          for (let current = root; current; current = current.parentElement) {
+            if (current.matches?.(LIVE_REGION_SELECTOR)) containers.add(current);
+          }
+        }
+
+        for (const element of containers) {
+          if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(element))
+            continue;
+          const confidence = liveRegionConfidence(element);
+          if (confidence) recognized.push({ confidence, element });
+        }
+
+        return recognized.filter(
+          ({ element }) =>
+            !recognized.some(({ element: other }) =>
+              outermost
+                ? other !== element && other.contains?.(element)
+                : other !== element && element.contains?.(other),
+            ),
+        );
+      }
+
+      function hasCompactVisual(container) {
+        for (const visual of (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [container],
+          COMPACT_VISUAL_SELECTOR,
+        )) {
+          if (
+            !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(visual) &&
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isCompactSquareVisual */.fz)(visual)
+          )
+            return true;
+        }
+        return false;
+      }
+
+      function hasIdentityLabel(container) {
+        if (referencedElements(container, "aria-labelledby").size > 0) return true;
+        return (
+          (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [container],
+            HEADING_SELECTOR,
+          ).size > 0
+        );
+      }
+
+      function collectLiveCards(region) {
+        const candidates = [
+          ...(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [region],
+            LIVE_CARD_SELECTOR,
+          ),
+        ].filter(
+          (card) =>
+            card !== region &&
+            !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(card) &&
+            hasCompactVisual(card) &&
+            hasIdentityLabel(card),
+        );
+
+        return candidates.filter(
+          (card) => !candidates.some((outer) => outer !== card && outer.contains?.(card)),
+        );
+      }
+
+      function trackedLiveRegion(element) {
+        for (let current = element; current; current = current.parentElement) {
+          if (LIVE_NOW_REGIONS.has(current)) return current;
+        }
+        return null;
+      }
+
+      function trackedLiveMarks(region) {
+        return new Map(LIVE_NOW_REGION_STATE.get(region)?.marks ?? []);
+      }
+
+      function liveMarkOwner(element) {
+        return LIVE_NOW_MARK_OWNER.get(element)?.deref?.() ?? null;
+      }
+
+      function releaseLiveMark(region, element, context) {
+        const owner = liveMarkOwner(element);
+        if (owner && owner !== region) return;
+        context.unmark(element);
+        if (owner === region) LIVE_NOW_MARK_OWNER.delete(element);
+      }
+
+      function liveTrackingContext(region, previousMarks, context, nextMarks) {
+        return {
+          ...context,
+          mark(element, mode, confidence, alias) {
+            const previousConfidence = previousMarks.get(element);
+            if (previousConfidence && previousConfidence !== confidence) context.unmark(element);
+            context.mark(element, mode, confidence, alias);
+            LIVE_NOW_MARK_OWNER.set(element, new WeakRef(region));
+            nextMarks.set(element, confidence);
+          },
+        };
+      }
+
+      function reconcileLiveRegion(region, selected, context) {
+        const previousMarks = trackedLiveMarks(region);
+        const regionConfidence = liveRegionConfidence(region);
+        if (
+          !selected ||
+          !regionConfidence ||
+          (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(region)
+        ) {
+          for (const marked of previousMarks.keys()) releaseLiveMark(region, marked, context);
+          LIVE_NOW_REGIONS.delete(region);
+          LIVE_NOW_REGION_STATE.delete(region);
+          return;
+        }
+
+        LIVE_NOW_REGIONS.add(region);
+        const nextMarks = new Map();
+        const trackingContext = liveTrackingContext(region, previousMarks, context, nextMarks);
+        const concealRegion =
+          context.flags.identities && context.flags.avatars && context.flags.activities;
+
+        if (concealRegion) {
+          trackingContext.mark(
+            region,
+            _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
+            regionConfidence,
+          );
+        } else {
+          for (const card of collectLiveCards(region)) {
+            const confidence = hasLiveSemanticId(card) ? "exact" : regionConfidence;
+            if (context.flags.identities) markIdentityTargets(card, confidence, trackingContext);
+            if (context.flags.avatars) markCompactVisuals(card, confidence, trackingContext);
+            if (context.flags.activities) markActivityTargets(card, confidence, trackingContext);
+          }
+        }
+
+        for (const marked of previousMarks.keys()) {
+          if (!nextMarks.has(marked)) releaseLiveMark(region, marked, context);
+        }
+        LIVE_NOW_REGION_STATE.set(region, { marks: nextMarks });
+      }
+
+      function processLiveNow(roots, context) {
+        if (!context.flags.identities && !context.flags.avatars && !context.flags.activities)
+          return;
+
+        const concealRegion =
+          context.flags.identities && context.flags.avatars && context.flags.activities;
+        const selectedRegions = new Set(
+          collectLiveRegions(roots, concealRegion).map(({ element }) => element),
+        );
+        const regions = new Set(selectedRegions);
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          const rootRegion = trackedLiveRegion(root);
+          if (rootRegion) {
+            regions.add(rootRegion);
+            continue;
+          }
+          const rootOwner = liveMarkOwner(root);
+          if (rootOwner) regions.add(rootOwner);
+          for (const marked of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [root],
+            `[${definition.attribute}]`,
+          )) {
+            const region = liveMarkOwner(marked);
+            if (region) regions.add(region);
+          }
+        }
+
+        for (const region of [...regions]) {
+          if (selectedRegions.has(region) || !region.isConnected) continue;
+          for (const { element } of collectLiveRegions([region], concealRegion)) {
+            if (element !== region && region.contains?.(element)) selectedRegions.add(element);
+          }
+        }
+
+        for (const region of regions) {
+          if (!selectedRegions.has(region)) reconcileLiveRegion(region, false, context);
+        }
+        for (const region of selectedRegions) reconcileLiveRegion(region, true, context);
+      }
+
+      function memberRoleConfidence(target) {
+        if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(target))
+          return null;
+        const exact = MEMBER_ROLE_EXACT_SELECTORS.some((selector) => target.matches?.(selector));
+        if (!exact && target.closest?.(MEMBER_SELECTOR)) return null;
+
+        const list = target.closest?.(MEMBER_LIST_SELECTOR);
+        if (!list || (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(list))
+          return null;
+        if (exact) return "exact";
+        if (!MEMBER_ROLE_HEURISTIC_SELECTORS.some((selector) => target.matches?.(selector)))
+          return null;
+        if (target.hasAttribute?.("aria-haspopup")) return null;
+
+        const labels = [
+          target.getAttribute?.("aria-label"),
+          (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(target),
+        ];
+        return labels.some((label) => /\d+\s*$/u.test(label ?? "")) ? "partial" : null;
+      }
+
+      function markMemberRoles(roots, context) {
+        if (!context.flags.roles) return;
+
+        const candidates = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          MEMBER_ROLE_SELECTOR,
+        );
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          for (let current = root; current; current = current.parentElement) {
+            if (MEMBER_ROLE_MARKS.has(current)) candidates.add(current);
+          }
+          for (const marked of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [root],
+            `[${definition.attribute}]`,
+          )) {
+            if (MEMBER_ROLE_MARKS.has(marked)) candidates.add(marked);
+          }
+          const ancestor = root.closest?.(MEMBER_ROLE_SELECTOR);
+          if (ancestor) candidates.add(ancestor);
+        }
+
+        for (const target of candidates) {
+          const confidence = memberRoleConfidence(target);
+          if (!confidence) {
+            if (MEMBER_ROLE_MARKS.has(target)) context.unmark(target);
+            MEMBER_ROLE_MARKS.delete(target);
+            MEMBER_ROLE_CONFIDENCE.delete(target);
+            continue;
+          }
+
+          const previousConfidence = MEMBER_ROLE_CONFIDENCE.get(target);
+          if (previousConfidence && previousConfidence !== confidence) context.unmark(target);
+          context.mark(
+            target,
+            _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
+            confidence,
+          );
+          MEMBER_ROLE_MARKS.add(target);
+          MEMBER_ROLE_CONFIDENCE.set(target, confidence);
+        }
+      }
+
       function markIdentityTargets(container, confidence, context) {
+        const marked = new Set();
         const targets = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
           [container],
-          [
-            '[role="heading"]',
-            "header h1",
-            "header h2",
-            "header h3",
-            "header h4",
-            "header h5",
-            "header h6",
-          ],
+          IDENTITY_TARGET_SELECTOR,
         );
         for (const target of referencedElements(container, "aria-labelledby")) targets.add(target);
 
@@ -2859,19 +3271,30 @@
             (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(target)
           )
             continue;
+          if (
+            (0, _profileRoles_js__WEBPACK_IMPORTED_MODULE_3__ /* .closestProfileRoleContext */.Ur)(
+              target,
+              container,
+            )
+          )
+            continue;
           (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .markAliasOrConceal */.Sv)(
             target,
             "user",
             confidence,
             context,
           );
+          marked.add(target);
         }
+
+        return marked;
       }
 
       function markActivityTargets(container, confidence, context) {
+        const marked = new Set();
         const targets = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
           [container],
-          ['[role="status"]', '[aria-live]:not([aria-live="off"])', "time[datetime]"],
+          ACTIVITY_TARGET_SELECTOR,
         );
         for (const target of referencedElements(container, "aria-describedby")) targets.add(target);
 
@@ -2886,13 +3309,17 @@
             _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
             confidence,
           );
+          marked.add(target);
         }
+
+        return marked;
       }
 
       function markCompactVisuals(container, confidence, context, excludeMessageContent = false) {
+        const marked = new Set();
         for (const visual of (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
           [container],
-          COMPACT_VISUAL_SELECTORS,
+          COMPACT_VISUAL_SELECTOR,
         )) {
           if (
             (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(visual) ||
@@ -2910,12 +3337,17 @@
             _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.VISUAL,
             confidence,
           );
+          marked.add(visual);
         }
+        return marked;
       }
 
       const identitiesHandler = Object.freeze({
         ...definition,
         process(roots, context) {
+          processLiveNow(roots, context);
+          markMemberRoles(roots, context);
+
           const allMemberProtections =
             context.flags.identities && context.flags.avatars && context.flags.activities;
           const memberContainers = collectContainers(roots, MEMBER_SELECTOR);
@@ -3349,6 +3781,25 @@
         MESSAGE_REPLY_SELECTOR,
       ]);
       const ATTACHMENT_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+      const SEARCH_CONTROL_EXACT_SELECTORS = Object.freeze([
+        '[role="searchbox"]',
+        'input[type="search"]',
+      ]);
+      const SEARCH_CONTROL_PARTIAL_SELECTORS = Object.freeze([
+        '[role="search"]',
+        'input[aria-label^="Search" i]',
+        'input[placeholder^="Search" i]',
+        'button[aria-label^="Search" i]',
+        '[role="button"][aria-label^="Search" i]',
+        '[role="combobox"][aria-label^="Search" i]',
+      ]);
+      const SEARCH_CHROME_SELECTORS = Object.freeze([
+        ...SEARCH_CONTROL_EXACT_SELECTORS,
+        ...SEARCH_CONTROL_PARTIAL_SELECTORS,
+      ]);
+      const SEARCH_CHROME_SELECTOR = SEARCH_CHROME_SELECTORS.join(",");
+      const SEARCH_CHROME_MARKS = new WeakSet();
+      const SEARCH_CHROME_CONFIDENCE = new WeakMap();
 
       const PREVIEW_CLASSIFIERS = Object.freeze([
         Object.freeze({
@@ -3561,6 +4012,60 @@
         }
       }
 
+      function markSearchChrome(roots, context) {
+        if (!context.flags.searchResults) return;
+
+        const candidates = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          SEARCH_CHROME_SELECTOR,
+        );
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          for (let current = root; current; current = current.parentElement) {
+            if (SEARCH_CHROME_MARKS.has(current)) candidates.add(current);
+          }
+          for (const marked of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [root],
+            `[${definition.attribute}]`,
+          )) {
+            if (SEARCH_CHROME_MARKS.has(marked)) candidates.add(marked);
+          }
+        }
+
+        for (const candidate of candidates) {
+          const exact = SEARCH_CONTROL_EXACT_SELECTORS.some((selector) =>
+            candidate.matches?.(selector),
+          );
+          const partial = SEARCH_CONTROL_PARTIAL_SELECTORS.some((selector) =>
+            candidate.matches?.(selector),
+          );
+          const nextConfidence = exact ? "exact" : partial ? "partial" : null;
+          const wasMarked = SEARCH_CHROME_MARKS.has(candidate);
+          if (
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(candidate) ||
+            !nextConfidence
+          ) {
+            if (wasMarked) context.unmark(candidate);
+            SEARCH_CHROME_MARKS.delete(candidate);
+            SEARCH_CHROME_CONFIDENCE.delete(candidate);
+            continue;
+          }
+
+          if (wasMarked && SEARCH_CHROME_CONFIDENCE.get(candidate) !== nextConfidence) {
+            context.unmark(candidate);
+          }
+
+          context.mark(
+            candidate,
+            _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
+            nextConfidence,
+          );
+          SEARCH_CHROME_MARKS.add(candidate);
+          SEARCH_CHROME_CONFIDENCE.set(candidate, nextConfidence);
+        }
+      }
+
       const messagesHandler = Object.freeze({
         ...definition,
         process(roots, context) {
@@ -3602,6 +4107,7 @@
             markMatches(roots, `${MESSAGE_CONTENT_SELECTOR} a[href]`, "exact", context);
           }
 
+          markSearchChrome(roots, context);
           markPreviewContent(roots, context);
         },
       });
@@ -3817,25 +4323,25 @@
       );
 
       const EXACT_PROFILE_SELECTORS = Object.freeze([
-        '[id^="user-profile-"]',
-        '[data-list-id^="user-profile"]',
-        '[data-list-item-id^="user-profile-"]',
+        '[id^="user-profile-"]:not([id^="user-profile-role-"])',
+        '[data-list-id^="user-profile"]:not([data-list-id^="user-profile-role"])',
+        '[data-list-item-id^="user-profile-"]:not([data-list-item-id^="user-profile-role-"])',
       ]);
       const SIDEBAR_SELECTORS = Object.freeze(["aside", '[role="complementary"]']);
 
       function collectContainers(roots, selectors) {
         const selectorList = Array.isArray(selectors) ? selectors : [selectors];
+        const selector = selectorList.join(",");
         const matches = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .collectMatches */.AU)(
           roots,
-          selectorList,
+          selector,
         );
 
         for (const root of roots) {
           if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isElement */.vq)(root)) continue;
-          for (const selector of selectorList) {
+          for (let current = root; current; current = current.parentElement) {
             try {
-              const ancestor = root.closest(selector);
-              if (ancestor) matches.add(ancestor);
+              if (current.matches(selector)) matches.add(current);
             } catch {
               // Static semantic selectors are isolated from unsupported DOM implementations.
             }
@@ -3848,23 +4354,44 @@
       function hasSubstantialImage(container, minimumSize) {
         for (const image of (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .collectMatches */.AU)(
           [container],
-          "img",
+          ["img", "canvas", 'svg[role="img"]:not([aria-hidden="true"])'],
         )) {
           if (
             !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isPluginOwned */.ZP)(image) &&
             (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isSubstantialVisual */.hb)(
               image,
               minimumSize,
-            )
-          )
+            ) &&
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isCompactSquareVisual */.fz)(image)
+          ) {
             return true;
+          }
         }
         return false;
+      }
+
+      function hasProfileSemanticEvidence(container) {
+        const label = container.getAttribute?.("aria-label")?.trim().toLowerCase() ?? "";
+        if (label.includes("profile")) return true;
+
+        return Boolean(
+          container.querySelector?.(
+            [
+              '[role="status"]',
+              '[aria-label="Roles" i]',
+              '[aria-label^="Role:" i]',
+              '[data-list-id^="user-profile-role"]',
+              '[data-list-item-id^="user-profile-role"]',
+              '[id^="user-profile-role-"]',
+            ].join(","),
+          ),
+        );
       }
 
       function isLikelyProfileDialog(element) {
         return (
           hasSubstantialImage(element, 48) &&
+          hasProfileSemanticEvidence(element) &&
           Boolean(element.querySelector?.('button, [role="button"]'))
         );
       }
@@ -3872,20 +4399,24 @@
       function isLikelyProfileSidebar(element) {
         if (element.querySelector?.('[data-list-item-id^="members-"]')) return false;
         if (!hasSubstantialImage(element, 64)) return false;
+        if (!hasProfileSemanticEvidence(element)) return false;
         return Boolean(element.querySelector?.('button, [role="button"]'));
       }
 
       function overlapsExactProfile(container, exactProfiles) {
         for (const exact of exactProfiles) {
-          if (container === exact || container.contains(exact) || exact.contains(container))
-            return true;
+          if (container === exact || exact.contains(container)) return true;
         }
         return false;
       }
 
       function collectProfileContainers(roots) {
         const candidates = [];
-        const exactProfiles = collectContainers(roots, EXACT_PROFILE_SELECTORS);
+        const exactCandidates = [...collectContainers(roots, EXACT_PROFILE_SELECTORS)];
+        const exactProfiles = exactCandidates.filter(
+          (element) =>
+            !exactCandidates.some((outer) => outer !== element && outer.contains?.(element)),
+        );
 
         for (const element of exactProfiles) {
           if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isPluginOwned */.ZP)(element))
@@ -3914,7 +4445,120 @@
           candidates.push({ confidence: "partial", element });
         }
 
-        return candidates;
+        return candidates.filter(
+          ({ element }) =>
+            !candidates.some(
+              ({ element: outer }) => outer !== element && outer.contains?.(element),
+            ),
+        );
+      }
+
+      /***/
+    },
+
+    /***/ "./src/surfaces/profileRoles.js"(
+      __unused_webpack_module,
+      __webpack_exports__,
+      __webpack_require__,
+    ) {
+      /* harmony export */ __webpack_require__.d(__webpack_exports__, {
+        /* harmony export */ Ur: () => /* binding */ closestProfileRoleContext,
+        /* harmony export */ oM: () => /* binding */ collectProfileRoleContainers,
+        /* harmony export */
+      });
+      /* unused harmony exports profileRoleConfidence, EXACT_PROFILE_ROLE_SELECTORS */
+      /* harmony import */ var _helpers_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(
+        "./src/surfaces/helpers.js",
+      );
+
+      const EXACT_PROFILE_ROLE_SELECTORS = Object.freeze([
+        '[data-list-id^="user-profile-role"]',
+        '[data-list-item-id^="user-profile-role"]',
+        '[id^="user-profile-role-"]',
+      ]);
+
+      const PROFILE_ROLE_CANDIDATE_SELECTORS = Object.freeze([
+        ...EXACT_PROFILE_ROLE_SELECTORS,
+        "[aria-label]",
+        '[role="list"][aria-labelledby]',
+      ]);
+
+      function normalizedLabel(value) {
+        return String(value ?? "")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .toLowerCase();
+      }
+
+      function referencedElements(container, attribute) {
+        const matches = new Set();
+        const documentRef = container.ownerDocument;
+        if (!documentRef?.getElementById) return matches;
+
+        for (const id of (container.getAttribute?.(attribute) ?? "").split(/\s+/u)) {
+          if (!id) continue;
+          const target = documentRef.getElementById(id);
+          if (target && target !== container) matches.add(target);
+        }
+
+        return matches;
+      }
+
+      function hasRolesLabel(element) {
+        const label = normalizedLabel(element.getAttribute?.("aria-label"));
+        return label === "roles" || label.startsWith("role:") || label.startsWith("roles:");
+      }
+
+      function hasRolesHeading(element) {
+        if (!element.matches?.('[role="list"][aria-labelledby]')) return false;
+        for (const heading of referencedElements(element, "aria-labelledby")) {
+          if (
+            normalizedLabel(
+              (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .normalizedVisibleText */.Rm)(
+                heading,
+              ),
+            ) === "roles"
+          )
+            return true;
+        }
+        return false;
+      }
+
+      function profileRoleConfidence(element) {
+        if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isElement */.vq)(element))
+          return null;
+        if (EXACT_PROFILE_ROLE_SELECTORS.some((selector) => element.matches?.(selector))) {
+          return "exact";
+        }
+        return hasRolesLabel(element) || hasRolesHeading(element) ? "partial" : null;
+      }
+
+      function collectProfileRoleContainers(container) {
+        const matches = [];
+        for (const element of (0,
+        _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .collectMatches */.AU)(
+          [container],
+          PROFILE_ROLE_CANDIDATE_SELECTORS,
+        )) {
+          const confidence = profileRoleConfidence(element);
+          if (confidence) matches.push({ confidence, element });
+        }
+        return matches;
+      }
+
+      function closestProfileRoleContext(element, boundary) {
+        if (
+          !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isElement */.vq)(element) ||
+          !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isElement */.vq)(boundary) ||
+          !boundary.contains?.(element)
+        )
+          return null;
+
+        for (let current = element; current; current = current.parentElement) {
+          if (profileRoleConfidence(current)) return current;
+          if (current === boundary) break;
+        }
+        return null;
       }
 
       /***/
@@ -3933,9 +4577,15 @@
       );
       /* harmony import */ var _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ =
         __webpack_require__("./src/surfaces/profileContainers.js");
+      /* harmony import */ var _profileRoles_js__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(
+        "./src/surfaces/profileRoles.js",
+      );
 
       const definition =
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH.profiles;
+      const PROFILE_MARK_OWNER = new WeakMap();
+      const PROFILE_REGIONS = new WeakSet();
+      const PROFILE_REGION_STATE = new WeakMap();
 
       function referencedElements(container, attribute) {
         const matches = new Set();
@@ -4048,10 +4698,90 @@
         }
       }
 
+      function markRoles(container, context) {
+        for (const { confidence: roleConfidence, element: target } of (0,
+        _profileRoles_js__WEBPACK_IMPORTED_MODULE_3__ /* .collectProfileRoleContainers */.oM)(
+          container,
+        )) {
+          if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(target))
+            continue;
+          context.mark(
+            target,
+            _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
+            roleConfidence,
+          );
+        }
+      }
+
+      function collectTouchedProfileRegions(roots) {
+        const regions = new Set();
+
+        function addTrackedAncestors(element) {
+          for (let current = element; current; current = current.parentElement) {
+            if (PROFILE_REGIONS.has(current)) regions.add(current);
+          }
+        }
+
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          const rootOwner = profileMarkOwner(root);
+          if (rootOwner) regions.add(rootOwner);
+          for (const marked of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [root],
+            `[${definition.attribute}]`,
+          )) {
+            const owner = profileMarkOwner(marked);
+            if (owner) regions.add(owner);
+          }
+        }
+
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          addTrackedAncestors(root);
+          if (PROFILE_REGIONS.has(root)) regions.add(root);
+        }
+
+        return regions;
+      }
+
+      function trackedProfileMarks(region) {
+        return new Map(PROFILE_REGION_STATE.get(region)?.marks ?? []);
+      }
+
+      function profileMarkOwner(element) {
+        return PROFILE_MARK_OWNER.get(element)?.deref?.() ?? null;
+      }
+
+      function releaseProfileMark(region, element, context) {
+        const owner = profileMarkOwner(element);
+        if (owner && owner !== region) return;
+        context.unmark(element);
+        if (owner === region) PROFILE_MARK_OWNER.delete(element);
+      }
+
+      function profileTrackingContext(region, previousMarks, context, nextMarks) {
+        return {
+          ...context,
+          mark(element, mode, confidence, alias) {
+            const previousConfidence = previousMarks.get(element);
+            if (previousConfidence && previousConfidence !== confidence) context.unmark(element);
+            context.mark(element, mode, confidence, alias);
+            PROFILE_MARK_OWNER.set(element, new WeakRef(region));
+            nextMarks.set(element, confidence);
+          },
+        };
+      }
+
       function processProfile(container, confidence, context) {
         if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(container))
           return;
-        if (context.flags.profiles && context.flags.activities && context.flags.connectedAccounts) {
+        if (
+          context.flags.profiles &&
+          context.flags.activities &&
+          context.flags.connectedAccounts &&
+          context.flags.roles
+        ) {
           context.mark(
             container,
             _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.CONCEAL,
@@ -4061,17 +4791,55 @@
         }
         if (context.flags.profiles) markProfileIdentity(container, confidence, context);
         if (context.flags.activities) markActivities(container, confidence, context);
-        if (context.flags.connectedAccounts) markConnectedAccounts(container, confidence, context);
+        if (context.flags.connectedAccounts) {
+          markConnectedAccounts(container, confidence, context);
+        }
+        if (context.flags.roles) markRoles(container, context);
+      }
+
+      function reconcileProfile(container, confidence, context) {
+        const previousMarks = trackedProfileMarks(container);
+        if (
+          !confidence ||
+          (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(container)
+        ) {
+          for (const marked of previousMarks.keys()) releaseProfileMark(container, marked, context);
+          PROFILE_REGIONS.delete(container);
+          PROFILE_REGION_STATE.delete(container);
+          return;
+        }
+
+        PROFILE_REGIONS.add(container);
+        const nextMarks = new Map();
+        processProfile(
+          container,
+          confidence,
+          profileTrackingContext(container, previousMarks, context, nextMarks),
+        );
+        for (const marked of previousMarks.keys()) {
+          if (!nextMarks.has(marked)) releaseProfileMark(container, marked, context);
+        }
+        PROFILE_REGION_STATE.set(container, { marks: nextMarks });
       }
 
       const profilesHandler = Object.freeze({
         ...definition,
         process(roots, context) {
-          for (const { confidence, element } of (0,
-          _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ /* .collectProfileContainers */.U)(
-            roots,
-          )) {
-            processProfile(element, confidence, context);
+          const recognized = new Map(
+            (0,
+            _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ /* .collectProfileContainers */.U)(
+              roots,
+            ).map(({ confidence, element }) => [element, confidence]),
+          );
+          const regions = collectTouchedProfileRegions(roots);
+          for (const element of recognized.keys()) regions.add(element);
+
+          for (const element of regions) {
+            if (!recognized.has(element)) reconcileProfile(element, null, context);
+          }
+          for (const element of regions) {
+            if (recognized.has(element))
+              reconcileProfile(element, recognized.get(element), context);
           }
         },
       });
@@ -4103,6 +4871,22 @@
       const definition =
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH.servers;
       const VISUAL_SELECTORS = ["img", "canvas", 'svg[role="img"]:not([aria-hidden="true"])'];
+      const SERVER_EXACT_SELECTOR = '[data-list-item-id^="guildsnav___"]';
+      const SERVER_PARTIAL_SELECTOR = '[role="tree"] [role="treeitem"]';
+      const SERVER_SELECTORS = Object.freeze([SERVER_EXACT_SELECTOR, SERVER_PARTIAL_SELECTOR]);
+      const TOOLTIP_SELECTOR = '[role="tooltip"]';
+      const SERVER_EVIDENCE_CACHE = new WeakMap();
+
+      function normalizedEvidence(value) {
+        return String(value ?? "")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .toLowerCase();
+      }
+
+      function referencedIds(element, attribute) {
+        return (element.getAttribute?.(attribute) ?? "").split(/\s+/u).filter(Boolean);
+      }
 
       function referencedLabels(container) {
         const labels = new Set();
@@ -4128,6 +4912,179 @@
             !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(visual) &&
             (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isCompactSquareVisual */.fz)(visual),
         );
+      }
+
+      function rootsTouchServerNavigation(roots, hasMatchedServer) {
+        if (hasMatchedServer) return true;
+
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          try {
+            if (root.closest(SERVER_SELECTORS.join(","))) return true;
+          } catch {
+            // Static selectors are isolated from incomplete DOM implementations.
+          }
+        }
+
+        return false;
+      }
+
+      function serverTooltipEvidence(documentRef) {
+        const describedIds = new Set();
+        const names = new Set();
+        const sources = [];
+
+        for (const server of (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [documentRef],
+          SERVER_SELECTORS,
+        )) {
+          if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(server))
+            continue;
+          sources.push(new WeakRef(server));
+
+          const visibleText = normalizedEvidence(
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(server),
+          );
+          if (visibleText) names.add(visibleText);
+
+          for (const owner of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [server],
+            "[aria-describedby], [aria-label], [aria-labelledby], [data-dnd-name], [title]",
+          )) {
+            for (const id of referencedIds(owner, "aria-describedby")) describedIds.add(id);
+
+            for (const attribute of ["aria-label", "data-dnd-name", "title"]) {
+              const value = normalizedEvidence(owner.getAttribute(attribute));
+              if (value) names.add(value);
+            }
+
+            for (const id of referencedIds(owner, "aria-labelledby")) {
+              const label = documentRef.getElementById?.(id);
+              const value = normalizedEvidence(
+                (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(
+                  label,
+                ),
+              );
+              if (value) names.add(value);
+            }
+          }
+        }
+
+        return { describedIds, names, sources };
+      }
+
+      function serverEvidenceIsCurrent(evidence) {
+        if (!evidence) return false;
+
+        return evidence.sources.every((reference) => {
+          const source = reference.deref();
+          if (
+            !source?.isConnected ||
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(source)
+          )
+            return false;
+          return SERVER_SELECTORS.some((selector) => source.matches?.(selector));
+        });
+      }
+
+      function cachedServerTooltipEvidence(documentRef, refresh) {
+        const existing = SERVER_EVIDENCE_CACHE.get(documentRef);
+        const refreshed = refresh || !existing || !serverEvidenceIsCurrent(existing);
+        if (refreshed) {
+          SERVER_EVIDENCE_CACHE.set(documentRef, {
+            ...serverTooltipEvidence(documentRef),
+            marked: existing?.marked ?? new WeakSet(),
+          });
+        }
+        return { evidence: SERVER_EVIDENCE_CACHE.get(documentRef), refreshed };
+      }
+
+      function markServerTooltips(roots, context, hasMatchedServer) {
+        if (!context.flags.servers) return;
+
+        const tooltips = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          TOOLTIP_SELECTOR,
+        );
+        const serverNavigationTouched = rootsTouchServerNavigation(roots, hasMatchedServer);
+        const { evidence, refreshed } = cachedServerTooltipEvidence(
+          context.document,
+          serverNavigationTouched,
+        );
+        const { describedIds, marked, names } = evidence;
+
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
+          for (let current = root; current; current = current.parentElement) {
+            if (marked.has(current)) tooltips.add(current);
+          }
+          for (const candidate of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [root],
+            `[${definition.attribute}]`,
+          )) {
+            if (marked.has(candidate)) tooltips.add(candidate);
+          }
+          if (!serverNavigationTouched) {
+            for (const id of describedIds) {
+              const describedTarget = context.document.getElementById?.(id);
+              if (describedTarget && root.contains?.(describedTarget))
+                tooltips.add(describedTarget);
+            }
+          }
+        }
+
+        if (serverNavigationTouched || refreshed) {
+          for (const tooltip of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [context.document],
+            TOOLTIP_SELECTOR,
+          )) {
+            tooltips.add(tooltip);
+          }
+          for (const candidate of (0,
+          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+            [context.document],
+            `[${definition.attribute}]`,
+          )) {
+            if (marked.has(candidate)) tooltips.add(candidate);
+          }
+          for (const id of describedIds) {
+            const describedTarget = context.document.getElementById?.(id);
+            if (describedTarget) tooltips.add(describedTarget);
+          }
+        }
+
+        for (const tooltip of tooltips) {
+          if (
+            !tooltip.isConnected ||
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(tooltip)
+          ) {
+            context.unmark(tooltip);
+            marked.delete(tooltip);
+            continue;
+          }
+
+          const descriptorMatch = Boolean(tooltip.id && describedIds.has(tooltip.id));
+          const visibleText = normalizedEvidence(
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizedVisibleText */.Rm)(tooltip),
+          );
+          const nameMatch = Boolean(visibleText && names.has(visibleText));
+          if (!descriptorMatch && !nameMatch) {
+            context.unmark(tooltip);
+            marked.delete(tooltip);
+            continue;
+          }
+
+          (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .markAliasOrConceal */.Sv)(
+            tooltip,
+            "server",
+            descriptorMatch ? "exact" : "partial",
+            context,
+          );
+          marked.add(tooltip);
+        }
       }
 
       function markServerName(container, confidence, context) {
@@ -4189,21 +5146,25 @@
       const serversHandler = Object.freeze({
         ...definition,
         process(roots, context) {
-          for (const element of (0,
+          const partialServers = (0,
           _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
             roots,
-            '[role="tree"] [role="treeitem"]',
-          )) {
+            SERVER_PARTIAL_SELECTOR,
+          );
+          for (const element of partialServers) {
             processServer(element, "partial", context, true);
           }
 
-          for (const element of (0,
+          const exactServers = (0,
           _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
             roots,
-            '[data-list-item-id^="guildsnav___"]',
-          )) {
+            SERVER_EXACT_SELECTOR,
+          );
+          for (const element of exactServers) {
             processServer(element, "exact", context, false);
           }
+
+          markServerTooltips(roots, context, partialServers.size > 0 || exactServers.size > 0);
         },
       });
 
@@ -4443,6 +5404,7 @@
           "In-client notification text detected inside Discord.",
         ],
         activities: ["Activity and status", "Detected activity and presence text."],
+        roles: ["Role names and badges", "Detected member-group and profile role labels."],
         connectedAccounts: [
           "Connected accounts",
           "Detected connected-account sections in profiles.",
@@ -4461,7 +5423,7 @@
         filenames: ["Filenames", "Visible attachment filenames."],
         invites: ["Invite cards", "Detected server and activity invitation cards."],
         qrCodes: ["QR codes", "Detected QR-code images and containers."],
-        searchResults: ["Search results", "Message previews in search results."],
+        searchResults: ["Search", "Search controls, queries, prompts, and result previews."],
         inboxPreviews: ["Inbox previews", "Message previews in inbox surfaces."],
         pinnedPreviews: ["Pinned-message previews", "Message previews in pinned-message surfaces."],
       });
@@ -4476,6 +5438,7 @@
         "directMessages",
         "notifications",
         "activities",
+        "roles",
         "connectedAccounts",
         "profiles",
         "accountPanel",
@@ -4851,7 +5814,7 @@
 
     /***/ "./src/styles.css"(module) {
       module.exports =
-        ':root {\n  --ss-accent: #5b8cff;\n  --ss-accent-strong: #3f67d8;\n  --ss-danger: #da4a5a;\n  --ss-neutral: #202225;\n  --ss-neutral-raised: #2b2d31;\n  --ss-text: #f2f3f5;\n  --ss-muted: #b5bac1;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  ) {\n  position: relative !important;\n  color: transparent !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )::after {\n  position: absolute !important;\n  inset: 50% auto auto 0 !important;\n  z-index: 2 !important;\n  max-width: 100% !important;\n  overflow: hidden !important;\n  color: var(--text-normal, var(--ss-text)) !important;\n  font: inherit !important;\n  line-height: 1.25 !important;\n  text-overflow: ellipsis !important;\n  white-space: nowrap !important;\n  content: attr(data-ss-alias) !important;\n  transform: translateY(-50%) !important;\n  -webkit-text-fill-color: var(--text-normal, var(--ss-text)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  ) {\n  position: relative !important;\n  isolation: isolate !important;\n  overflow: hidden !important;\n  min-height: 1.2em !important;\n  color: transparent !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  background-image: none !important;\n  border-radius: 4px !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )::after {\n  position: absolute !important;\n  inset: 0 !important;\n  z-index: 3 !important;\n  display: flex !important;\n  align-items: center !important;\n  justify-content: center !important;\n  box-sizing: border-box !important;\n  padding: 2px 8px !important;\n  color: var(--text-muted, var(--ss-muted)) !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  font-size: 11px !important;\n  font-weight: 600 !important;\n  letter-spacing: 0.02em !important;\n  line-height: 1.2 !important;\n  text-align: center !important;\n  content: "Hidden" !important;\n  -webkit-text-fill-color: var(--text-muted, var(--ss-muted)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="visual"],\n    [data-ss-surface-servers="visual"],\n    [data-ss-surface-channels="visual"],\n    [data-ss-surface-direct-messages="visual"],\n    [data-ss-surface-messages="visual"],\n    [data-ss-surface-media="visual"],\n    [data-ss-surface-profiles="visual"],\n    [data-ss-surface-account-controls="visual"],\n    [data-ss-surface-notifications="visual"],\n    [data-ss-surface-invites="visual"]\n  ) {\n  visibility: hidden !important;\n  background-image: none !important;\n}\n\n[data-ss-control-host],\n[data-ss-streaming-indicator],\n[data-ss-transition-shield],\n[data-ss-panic-screen] {\n  font-family: var(--font-primary, system-ui, sans-serif);\n}\n\n[data-ss-control-host] {\n  z-index: 10020;\n}\n\n.ss-control-host--header {\n  position: relative;\n  display: flex;\n  align-items: center;\n  align-self: stretch;\n  margin: 0 2px;\n  -webkit-app-region: no-drag;\n}\n\n.ss-control-host--fixed {\n  position: fixed;\n}\n\n.ss-control-host--top-right {\n  top: 18px;\n  right: 18px;\n}\n\n.ss-control-host--top-left {\n  top: 18px;\n  left: 90px;\n}\n\n.ss-control-host--bottom-right {\n  right: 18px;\n  bottom: 18px;\n}\n\n.ss-control-host--bottom-left {\n  bottom: 18px;\n  left: 18px;\n}\n\n.ss-shield-control {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  color: var(--interactive-normal, var(--ss-muted));\n}\n\n.ss-shield-button,\n.ss-shield-menu__trigger {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-height: 32px;\n  color: var(--interactive-normal, var(--ss-muted));\n  background: var(--background-tertiary, var(--ss-neutral));\n  border: 1px solid transparent;\n  cursor: pointer;\n  -webkit-app-region: no-drag;\n}\n\n.ss-shield-button {\n  gap: 7px;\n  padding: 6px 10px;\n  border-radius: 8px 0 0 8px;\n  box-shadow: 0 2px 8px rgb(0 0 0 / 28%);\n}\n\n.ss-shield-menu__trigger {\n  box-sizing: border-box;\n  width: 24px;\n  padding: 0;\n  border-left-color: rgb(255 255 255 / 10%);\n  border-radius: 0 8px 8px 0;\n  box-shadow: 2px 2px 8px rgb(0 0 0 / 20%);\n  list-style: none;\n}\n\n.ss-shield-menu__trigger::-webkit-details-marker {\n  display: none;\n}\n\n.ss-shield-button:hover,\n.ss-shield-menu__trigger:hover,\n.ss-shield-menu[open] > .ss-shield-menu__trigger {\n  color: var(--interactive-hover, var(--ss-text));\n  background: var(--background-modifier-hover, #35373c);\n}\n\n.ss-shield-button:focus-visible,\n.ss-shield-menu__trigger:focus-visible,\n.ss-shield-menu__panel button:focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-shield-button--active {\n  color: #fff;\n  background: var(--ss-accent-strong);\n  border-color: rgb(255 255 255 / 25%);\n}\n\n.ss-shield-button--revealed {\n  color: #fff;\n  background: #a66316;\n}\n\n.ss-shield-button__icon {\n  flex: 0 0 auto;\n}\n\n.ss-shield-button__label {\n  font-size: 12px;\n  font-weight: 700;\n  white-space: nowrap;\n}\n\n.ss-shield-menu {\n  display: flex;\n}\n\n.ss-shield-menu__panel {\n  position: absolute;\n  top: calc(100% + 8px);\n  right: 0;\n  z-index: 10021;\n  display: grid;\n  box-sizing: border-box;\n  width: 230px;\n  padding: 10px;\n  color: var(--text-normal, var(--ss-text));\n  background: var(--background-floating, var(--ss-neutral-raised));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));\n  border-radius: 8px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 38%);\n}\n\n.ss-control-host--bottom-left .ss-shield-menu__panel,\n.ss-control-host--bottom-right .ss-shield-menu__panel {\n  top: auto;\n  bottom: calc(100% + 8px);\n}\n\n.ss-control-host--top-left .ss-shield-menu__panel,\n.ss-control-host--bottom-left .ss-shield-menu__panel {\n  right: auto;\n  left: 0;\n}\n\n.ss-shield-menu__panel > span {\n  margin: 3px 0 8px;\n  color: var(--text-muted, var(--ss-muted));\n  font-size: 11px;\n  line-height: 1.35;\n}\n\n.ss-shield-menu__panel button {\n  padding: 7px 8px;\n  color: inherit;\n  background: transparent;\n  border: 0;\n  border-radius: 4px;\n  text-align: left;\n  cursor: pointer;\n}\n\n.ss-shield-menu__panel button:hover,\n.ss-shield-menu__panel .ss-quick-mode--selected {\n  background: var(--background-modifier-hover, #35373c);\n}\n\n.ss-shield-menu__panel .ss-quick-mode--selected {\n  color: #fff;\n  box-shadow: inset 3px 0 var(--ss-accent);\n}\n\n.ss-shield-menu__panel .ss-quick-mode--panic {\n  margin-top: 4px;\n  color: #fff;\n  background: rgb(218 74 90 / 72%);\n}\n\n.ss-control-host--header .ss-shield-button,\n.ss-control-host--header .ss-shield-menu__trigger {\n  min-height: 28px;\n  background: transparent;\n  box-shadow: none;\n}\n\n.ss-control-host--header .ss-shield-button {\n  width: 30px;\n  padding: 5px;\n}\n\n.ss-control-host--header .ss-shield-button__label {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  overflow: hidden;\n  clip-path: inset(50%);\n  white-space: nowrap;\n}\n\n.ss-control-host--header .ss-shield-menu__trigger {\n  width: 24px;\n}\n\n.ss-control-host--header .ss-shield-button--active {\n  background: var(--ss-accent-strong);\n}\n\n.ss-control-host--header .ss-shield-button--revealed {\n  background: #a66316;\n}\n\n[data-ss-streaming-indicator] {\n  position: fixed;\n  top: 10px;\n  left: 50%;\n  z-index: 10019;\n  transform: translateX(-50%);\n}\n\n.ss-streaming-indicator {\n  padding: 7px 12px;\n  color: #fff;\n  background: #a12d42;\n  border: 1px solid rgb(255 255 255 / 20%);\n  border-radius: 999px;\n  box-shadow: 0 3px 12px rgb(0 0 0 / 35%);\n  font-size: 12px;\n  font-weight: 700;\n}\n\n.ss-streaming-indicator--revealed {\n  background: #a66316;\n}\n\n[data-ss-transition-shield] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483645;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n[data-ss-panic-screen] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483646;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n.ss-panic-screen__content {\n  max-width: 440px;\n  padding: 36px;\n  text-align: center;\n}\n\n.ss-panic-screen__content h1 {\n  margin: 12px 0 8px;\n  font-size: 28px;\n}\n\n.ss-panic-screen__content p {\n  margin: 0 0 20px;\n  color: var(--ss-muted);\n}\n\n.ss-panic-screen__mark {\n  font-size: 44px;\n}\n\n.ss-panic-screen__exit,\n.ss-button {\n  padding: 8px 14px;\n  color: var(--ss-text);\n  background: var(--background-modifier-selected, #404249);\n  border: 0;\n  border-radius: 5px;\n  font-weight: 650;\n  cursor: pointer;\n}\n\n.ss-panic-screen__exit,\n.ss-button--primary {\n  background: var(--ss-accent-strong);\n}\n\n.ss-button--danger {\n  background: var(--ss-danger);\n}\n\n.ss-panic-screen__exit:focus-visible,\n.ss-button:focus-visible,\n.ss-settings :is(input, select):focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-settings {\n  display: grid;\n  gap: 14px;\n  color: var(--header-primary, var(--ss-text));\n}\n\n.ss-settings__hero {\n  display: flex;\n  gap: 16px;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.ss-settings__hero h2,\n.ss-settings__hero p,\n.ss-settings-section h3,\n.ss-settings-section__note {\n  margin: 0;\n}\n\n.ss-settings__hero p,\n.ss-settings-section__note,\n.ss-setting-row__copy span {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n.ss-settings__warning {\n  margin: 0;\n  padding: 10px 12px;\n  color: var(--text-normal, var(--ss-text));\n  background: rgb(218 74 90 / 14%);\n  border-left: 3px solid var(--ss-danger);\n  border-radius: 4px;\n}\n\n.ss-settings-section {\n  padding: 14px;\n  background: var(--background-secondary, var(--ss-neutral-raised));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 8px;\n}\n\n.ss-settings-section h3 {\n  margin-bottom: 8px;\n  font-size: 16px;\n}\n\n.ss-settings-section__note {\n  margin-bottom: 8px;\n  font-size: 12px;\n}\n\n.ss-setting-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 16px;\n  align-items: center;\n  padding: 10px 0;\n  border-bottom: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 7%));\n}\n\n.ss-setting-row:last-child {\n  border-bottom: 0;\n}\n\n.ss-setting-row--disabled {\n  opacity: 0.6;\n}\n\n.ss-setting-row__copy {\n  display: grid;\n  gap: 3px;\n}\n\n.ss-setting-row__copy span {\n  font-size: 12px;\n  line-height: 1.35;\n}\n\n.ss-setting-row input[type="checkbox"] {\n  width: 18px;\n  height: 18px;\n  accent-color: var(--ss-accent);\n}\n\n.ss-setting-row :is(select, input[type="text"]) {\n  box-sizing: border-box;\n  min-width: 180px;\n  max-width: 260px;\n  padding: 7px 9px;\n  color: var(--text-normal, var(--ss-text));\n  background: var(--input-background, var(--ss-neutral));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));\n  border-radius: 4px;\n}\n\n.ss-keybind-input {\n  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;\n}\n\n.ss-settings__actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.ss-coverage {\n  display: grid;\n  gap: 1px;\n  overflow: hidden;\n  margin-top: 10px;\n  background: var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 5px;\n}\n\n.ss-coverage__row {\n  display: grid;\n  grid-template-columns: minmax(130px, 0.8fr) minmax(110px, 0.6fr) minmax(180px, 1.6fr);\n  gap: 10px;\n  align-items: start;\n  padding: 9px 10px;\n  background: var(--background-secondary-alt, var(--ss-neutral));\n  font-size: 12px;\n}\n\n.ss-coverage__status {\n  font-weight: 700;\n}\n\n.ss-coverage__status--protected {\n  color: #45c984;\n}\n\n.ss-coverage__status--partially-protected {\n  color: #f0b232;\n}\n\n.ss-coverage__status--error,\n.ss-coverage__status--unsupported {\n  color: #ed6877;\n}\n\n.ss-coverage__status--disabled,\n.ss-coverage__status--not-present {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n@media (max-width: 620px) {\n  .ss-settings__hero,\n  .ss-setting-row {\n    align-items: stretch;\n    grid-template-columns: 1fr;\n  }\n\n  .ss-settings__hero {\n    display: grid;\n  }\n\n  .ss-setting-row :is(select, input[type="text"]) {\n    width: 100%;\n    max-width: none;\n  }\n\n  .ss-coverage__row {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .ss-shield-button {\n    transition:\n      color 120ms ease,\n      background-color 120ms ease,\n      transform 120ms ease;\n  }\n\n  .ss-shield-button:active {\n    transform: scale(0.97);\n  }\n}\n';
+        ':root {\n  --ss-accent: #5b8cff;\n  --ss-accent-strong: #3f67d8;\n  --ss-danger: #da4a5a;\n  --ss-neutral: #202225;\n  --ss-neutral-raised: #2b2d31;\n  --ss-text: #f2f3f5;\n  --ss-muted: #b5bac1;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  ) {\n  position: relative !important;\n  color: transparent !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    input[data-ss-surface-messages="conceal"],\n    textarea[data-ss-surface-messages="conceal"],\n    [contenteditable="true"][data-ss-surface-messages="conceal"]\n  ) {\n  caret-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    input[data-ss-surface-messages="conceal"],\n    textarea[data-ss-surface-messages="conceal"]\n  )::placeholder {\n  color: transparent !important;\n  opacity: 0 !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )::after {\n  position: absolute !important;\n  inset: 50% auto auto 0 !important;\n  z-index: 2 !important;\n  max-width: 100% !important;\n  overflow: hidden !important;\n  color: var(--text-normal, var(--ss-text)) !important;\n  font: inherit !important;\n  line-height: 1.25 !important;\n  text-overflow: ellipsis !important;\n  white-space: nowrap !important;\n  content: attr(data-ss-alias) !important;\n  transform: translateY(-50%) !important;\n  -webkit-text-fill-color: var(--text-normal, var(--ss-text)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  ) {\n  position: relative !important;\n  isolation: isolate !important;\n  overflow: hidden !important;\n  min-height: 1.2em !important;\n  color: transparent !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  background-image: none !important;\n  border-radius: 4px !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )::after {\n  position: absolute !important;\n  inset: 0 !important;\n  z-index: 3 !important;\n  display: flex !important;\n  align-items: center !important;\n  justify-content: center !important;\n  box-sizing: border-box !important;\n  padding: 2px 8px !important;\n  color: var(--text-muted, var(--ss-muted)) !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  font-size: 11px !important;\n  font-weight: 600 !important;\n  letter-spacing: 0.02em !important;\n  line-height: 1.2 !important;\n  text-align: center !important;\n  content: "Hidden" !important;\n  -webkit-text-fill-color: var(--text-muted, var(--ss-muted)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="visual"],\n    [data-ss-surface-servers="visual"],\n    [data-ss-surface-channels="visual"],\n    [data-ss-surface-direct-messages="visual"],\n    [data-ss-surface-messages="visual"],\n    [data-ss-surface-media="visual"],\n    [data-ss-surface-profiles="visual"],\n    [data-ss-surface-account-controls="visual"],\n    [data-ss-surface-notifications="visual"],\n    [data-ss-surface-invites="visual"]\n  ) {\n  visibility: hidden !important;\n  background-image: none !important;\n}\n\n[data-ss-control-host],\n[data-ss-streaming-indicator],\n[data-ss-transition-shield],\n[data-ss-panic-screen] {\n  font-family: var(--font-primary, system-ui, sans-serif);\n}\n\n[data-ss-control-host] {\n  z-index: 10020;\n}\n\n.ss-control-host--header {\n  position: relative;\n  display: flex;\n  align-items: center;\n  align-self: stretch;\n  margin: 0 2px;\n  -webkit-app-region: no-drag;\n}\n\n.ss-control-host--fixed {\n  position: fixed;\n}\n\n.ss-control-host--top-right {\n  top: 18px;\n  right: 18px;\n}\n\n.ss-control-host--top-left {\n  top: 18px;\n  left: 90px;\n}\n\n.ss-control-host--bottom-right {\n  right: 18px;\n  bottom: 18px;\n}\n\n.ss-control-host--bottom-left {\n  bottom: 18px;\n  left: 18px;\n}\n\n.ss-shield-control {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  color: var(--interactive-normal, var(--ss-muted));\n}\n\n.ss-shield-button,\n.ss-shield-menu__trigger {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-height: 32px;\n  color: var(--interactive-normal, var(--ss-muted));\n  background: var(--background-tertiary, var(--ss-neutral));\n  border: 1px solid transparent;\n  cursor: pointer;\n  -webkit-app-region: no-drag;\n}\n\n.ss-shield-button {\n  gap: 7px;\n  padding: 6px 10px;\n  border-radius: 8px 0 0 8px;\n  box-shadow: 0 2px 8px rgb(0 0 0 / 28%);\n}\n\n.ss-shield-menu__trigger {\n  box-sizing: border-box;\n  width: 24px;\n  padding: 0;\n  border-left-color: rgb(255 255 255 / 10%);\n  border-radius: 0 8px 8px 0;\n  box-shadow: 2px 2px 8px rgb(0 0 0 / 20%);\n  list-style: none;\n}\n\n.ss-shield-menu__trigger::-webkit-details-marker {\n  display: none;\n}\n\n.ss-shield-button:hover,\n.ss-shield-menu__trigger:hover,\n.ss-shield-menu[open] > .ss-shield-menu__trigger {\n  color: var(--interactive-hover, var(--ss-text));\n  background: var(--background-modifier-hover, #35373c);\n}\n\n.ss-shield-button:focus-visible,\n.ss-shield-menu__trigger:focus-visible,\n.ss-shield-menu__panel button:focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-shield-button--active {\n  color: #fff;\n  background: var(--ss-accent-strong);\n  border-color: rgb(255 255 255 / 25%);\n}\n\n.ss-shield-button--revealed {\n  color: #fff;\n  background: #a66316;\n}\n\n.ss-shield-button__icon {\n  flex: 0 0 auto;\n}\n\n.ss-shield-button__label {\n  font-size: 12px;\n  font-weight: 700;\n  white-space: nowrap;\n}\n\n.ss-shield-menu {\n  display: flex;\n}\n\n.ss-shield-menu__panel {\n  position: absolute;\n  top: calc(100% + 8px);\n  right: 0;\n  z-index: 10021;\n  display: grid;\n  box-sizing: border-box;\n  width: 230px;\n  padding: 10px;\n  color: var(--text-normal, var(--ss-text));\n  background: var(--background-floating, var(--ss-neutral-raised));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));\n  border-radius: 8px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 38%);\n}\n\n.ss-control-host--bottom-left .ss-shield-menu__panel,\n.ss-control-host--bottom-right .ss-shield-menu__panel {\n  top: auto;\n  bottom: calc(100% + 8px);\n}\n\n.ss-control-host--top-left .ss-shield-menu__panel,\n.ss-control-host--bottom-left .ss-shield-menu__panel {\n  right: auto;\n  left: 0;\n}\n\n.ss-shield-menu__panel > span {\n  margin: 3px 0 8px;\n  color: var(--text-muted, var(--ss-muted));\n  font-size: 11px;\n  line-height: 1.35;\n}\n\n.ss-shield-menu__panel button {\n  padding: 7px 8px;\n  color: inherit;\n  background: transparent;\n  border: 0;\n  border-radius: 4px;\n  text-align: left;\n  cursor: pointer;\n}\n\n.ss-shield-menu__panel button:hover,\n.ss-shield-menu__panel .ss-quick-mode--selected {\n  background: var(--background-modifier-hover, #35373c);\n}\n\n.ss-shield-menu__panel .ss-quick-mode--selected {\n  color: #fff;\n  box-shadow: inset 3px 0 var(--ss-accent);\n}\n\n.ss-shield-menu__panel .ss-quick-mode--panic {\n  margin-top: 4px;\n  color: #fff;\n  background: rgb(218 74 90 / 72%);\n}\n\n.ss-control-host--header .ss-shield-button,\n.ss-control-host--header .ss-shield-menu__trigger {\n  min-height: 28px;\n  background: transparent;\n  box-shadow: none;\n}\n\n.ss-control-host--header .ss-shield-button {\n  width: 30px;\n  padding: 5px;\n}\n\n.ss-control-host--header .ss-shield-button__label {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  overflow: hidden;\n  clip-path: inset(50%);\n  white-space: nowrap;\n}\n\n.ss-control-host--header .ss-shield-menu__trigger {\n  width: 24px;\n}\n\n.ss-control-host--header .ss-shield-button--active {\n  background: var(--ss-accent-strong);\n}\n\n.ss-control-host--header .ss-shield-button--revealed {\n  background: #a66316;\n}\n\n[data-ss-streaming-indicator] {\n  position: fixed;\n  top: 10px;\n  left: 50%;\n  z-index: 10019;\n  transform: translateX(-50%);\n}\n\n.ss-streaming-indicator {\n  padding: 7px 12px;\n  color: #fff;\n  background: #a12d42;\n  border: 1px solid rgb(255 255 255 / 20%);\n  border-radius: 999px;\n  box-shadow: 0 3px 12px rgb(0 0 0 / 35%);\n  font-size: 12px;\n  font-weight: 700;\n}\n\n.ss-streaming-indicator--revealed {\n  background: #a66316;\n}\n\n[data-ss-transition-shield] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483645;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n[data-ss-panic-screen] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483646;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n.ss-panic-screen__content {\n  max-width: 440px;\n  padding: 36px;\n  text-align: center;\n}\n\n.ss-panic-screen__content h1 {\n  margin: 12px 0 8px;\n  font-size: 28px;\n}\n\n.ss-panic-screen__content p {\n  margin: 0 0 20px;\n  color: var(--ss-muted);\n}\n\n.ss-panic-screen__mark {\n  font-size: 44px;\n}\n\n.ss-panic-screen__exit,\n.ss-button {\n  padding: 8px 14px;\n  color: var(--ss-text);\n  background: var(--background-modifier-selected, #404249);\n  border: 0;\n  border-radius: 5px;\n  font-weight: 650;\n  cursor: pointer;\n}\n\n.ss-panic-screen__exit,\n.ss-button--primary {\n  background: var(--ss-accent-strong);\n}\n\n.ss-button--danger {\n  background: var(--ss-danger);\n}\n\n.ss-panic-screen__exit:focus-visible,\n.ss-button:focus-visible,\n.ss-settings :is(input, select):focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-settings {\n  display: grid;\n  gap: 14px;\n  color: var(--header-primary, var(--ss-text));\n}\n\n.ss-settings__hero {\n  display: flex;\n  gap: 16px;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.ss-settings__hero h2,\n.ss-settings__hero p,\n.ss-settings-section h3,\n.ss-settings-section__note {\n  margin: 0;\n}\n\n.ss-settings__hero p,\n.ss-settings-section__note,\n.ss-setting-row__copy span {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n.ss-settings__warning {\n  margin: 0;\n  padding: 10px 12px;\n  color: var(--text-normal, var(--ss-text));\n  background: rgb(218 74 90 / 14%);\n  border-left: 3px solid var(--ss-danger);\n  border-radius: 4px;\n}\n\n.ss-settings-section {\n  padding: 14px;\n  background: var(--background-secondary, var(--ss-neutral-raised));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 8px;\n}\n\n.ss-settings-section h3 {\n  margin-bottom: 8px;\n  font-size: 16px;\n}\n\n.ss-settings-section__note {\n  margin-bottom: 8px;\n  font-size: 12px;\n}\n\n.ss-setting-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 16px;\n  align-items: center;\n  padding: 10px 0;\n  border-bottom: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 7%));\n}\n\n.ss-setting-row:last-child {\n  border-bottom: 0;\n}\n\n.ss-setting-row--disabled {\n  opacity: 0.6;\n}\n\n.ss-setting-row__copy {\n  display: grid;\n  gap: 3px;\n}\n\n.ss-setting-row__copy span {\n  font-size: 12px;\n  line-height: 1.35;\n}\n\n.ss-setting-row input[type="checkbox"] {\n  width: 18px;\n  height: 18px;\n  accent-color: var(--ss-accent);\n}\n\n.ss-setting-row :is(select, input[type="text"]) {\n  box-sizing: border-box;\n  min-width: 180px;\n  max-width: 260px;\n  padding: 7px 9px;\n  color: var(--text-normal, var(--ss-text));\n  background: var(--input-background, var(--ss-neutral));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));\n  border-radius: 4px;\n}\n\n.ss-keybind-input {\n  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;\n}\n\n.ss-settings__actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.ss-coverage {\n  display: grid;\n  gap: 1px;\n  overflow: hidden;\n  margin-top: 10px;\n  background: var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 5px;\n}\n\n.ss-coverage__row {\n  display: grid;\n  grid-template-columns: minmax(130px, 0.8fr) minmax(110px, 0.6fr) minmax(180px, 1.6fr);\n  gap: 10px;\n  align-items: start;\n  padding: 9px 10px;\n  background: var(--background-secondary-alt, var(--ss-neutral));\n  font-size: 12px;\n}\n\n.ss-coverage__status {\n  font-weight: 700;\n}\n\n.ss-coverage__status--protected {\n  color: #45c984;\n}\n\n.ss-coverage__status--partially-protected {\n  color: #f0b232;\n}\n\n.ss-coverage__status--error,\n.ss-coverage__status--unsupported {\n  color: #ed6877;\n}\n\n.ss-coverage__status--disabled,\n.ss-coverage__status--not-present {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n@media (max-width: 620px) {\n  .ss-settings__hero,\n  .ss-setting-row {\n    align-items: stretch;\n    grid-template-columns: 1fr;\n  }\n\n  .ss-settings__hero {\n    display: grid;\n  }\n\n  .ss-setting-row :is(select, input[type="text"]) {\n    width: 100%;\n    max-width: none;\n  }\n\n  .ss-coverage__row {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .ss-shield-button {\n    transition:\n      color 120ms ease,\n      background-color 120ms ease,\n      transform 120ms ease;\n  }\n\n  .ss-shield-button:active {\n    transform: scale(0.97);\n  }\n}\n';
 
       /***/
     },

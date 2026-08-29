@@ -23,6 +23,25 @@ html.ss-active:not(.ss-reveal)
 
 html.ss-active:not(.ss-reveal)
   :where(
+    input[data-ss-surface-messages="conceal"],
+    textarea[data-ss-surface-messages="conceal"],
+    [contenteditable="true"][data-ss-surface-messages="conceal"]
+  ) {
+  caret-color: transparent !important;
+}
+
+html.ss-active:not(.ss-reveal)
+  :where(
+    input[data-ss-surface-messages="conceal"],
+    textarea[data-ss-surface-messages="conceal"]
+  )::placeholder {
+  color: transparent !important;
+  opacity: 0 !important;
+  -webkit-text-fill-color: transparent !important;
+}
+
+html.ss-active:not(.ss-reveal)
+  :where(
     [data-ss-surface-identities="alias"],
     [data-ss-surface-servers="alias"],
     [data-ss-surface-channels="alias"],

@@ -504,6 +504,44 @@ test("removing unrelated text does not scan all retained evidence", async () => 
   engine.stop();
 });
 
+test("a burst of removals scans each retained-mask parent once", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const container = document.createElement("div");
+  const message = document.createElement("div");
+  message.className = "message";
+  const temporary = Array.from({ length: 100 }, () => document.createElement("span"));
+  container.append(message, ...temporary);
+  document.body.append(container);
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  const querySpy = vi.spyOn(container, "querySelector");
+  querySpy.mockClear();
+  for (const element of temporary) element.remove();
+  await deliverMutationRecords();
+
+  expect(frames.size).toBe(1);
+  expect(querySpy).toHaveBeenCalledTimes(1);
+  frames.flush();
+  expect(message.getAttribute(handler.attribute)).toBe("conceal");
+  engine.stop();
+});
+
 test("a relevant semantic attribute transition is remasked in the next frame", async () => {
   const frames = createFrameHarness();
   const handler = createHandler({
