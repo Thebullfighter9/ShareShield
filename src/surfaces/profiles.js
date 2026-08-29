@@ -1,35 +1,8 @@
 import { MASK_MODES, SURFACE_DEFINITIONS } from "../masking/constants.js";
-import { collectMatches, isElement, isPluginOwned, isSubstantialVisual } from "./helpers.js";
+import { collectMatches, isPluginOwned } from "./helpers.js";
+import { collectProfileContainers } from "./profileContainers.js";
 
 const definition = SURFACE_DEFINITIONS.profiles;
-const EXACT_PROFILE_SELECTORS = [
-  '[id^="user-profile-"]',
-  '[data-list-id^="user-profile"]',
-  '[data-list-item-id^="user-profile-"]',
-];
-
-function isLikelyProfileDialog(element) {
-  const image = element.querySelector?.("img");
-  if (!image || !isSubstantialVisual(image, 48)) return false;
-  return Boolean(element.querySelector?.('button, [role="button"]'));
-}
-
-function collectContainers(roots, selectors) {
-  const selectorList = Array.isArray(selectors) ? selectors : [selectors];
-  const matches = collectMatches(roots, selectorList);
-  for (const root of roots) {
-    if (!isElement(root)) continue;
-    for (const selector of selectorList) {
-      try {
-        const ancestor = root.closest(selector);
-        if (ancestor) matches.add(ancestor);
-      } catch {
-        // Static semantic selectors are isolated from unsupported DOM implementations.
-      }
-    }
-  }
-  return matches;
-}
 
 function referencedElements(container, attribute) {
   const matches = new Set();
@@ -129,13 +102,8 @@ function processProfile(container, confidence, context) {
 export const profilesHandler = Object.freeze({
   ...definition,
   process(roots, context) {
-    for (const element of collectContainers(roots, '[role="dialog"]')) {
-      if (!isLikelyProfileDialog(element)) continue;
-      processProfile(element, "partial", context);
-    }
-
-    for (const element of collectContainers(roots, EXACT_PROFILE_SELECTORS)) {
-      processProfile(element, "exact", context);
+    for (const { confidence, element } of collectProfileContainers(roots)) {
+      processProfile(element, confidence, context);
     }
   },
 });

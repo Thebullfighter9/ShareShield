@@ -98,8 +98,9 @@ test("all ten handlers mark semantic surfaces without changing source text", () 
   channel.setAttribute("data-list-item-id", "channels___123");
   channel.textContent = "general";
 
-  const directMessage = document.createElement("div");
+  const directMessage = document.createElement("a");
   directMessage.setAttribute("data-list-item-id", "private-channels-123");
+  directMessage.href = "/channels/@me/123";
   directMessage.textContent = "Bob";
 
   const profile = document.createElement("section");

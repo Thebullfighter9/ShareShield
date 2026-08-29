@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ShareShield, { ROOT_STATE_CLASSES } from "../src/index.js";
+import { ShieldControl, StreamingIndicator } from "../src/ui/components.js";
 
 function createFrameHarness() {
   let nextId = 1;
@@ -85,6 +86,42 @@ function createBetterDiscordHarness({ controlUnmountFailures = 0, styleFailure =
   return { BdApiMock, React, ReactDOM, roots, storage, toasts };
 }
 
+function createTitlebarFixture() {
+  const trailing = document.createElement("div");
+  const inboxWrapper = document.createElement("div");
+  const inbox = document.createElement("button");
+  inbox.type = "button";
+  inbox.setAttribute("aria-label", "Inbox");
+  inboxWrapper.append(inbox);
+
+  const help = document.createElement("a");
+  help.href = "https://support.discord.com/hc/en-us";
+  help.target = "_blank";
+  const helpButton = document.createElement("div");
+  helpButton.setAttribute("role", "button");
+  helpButton.setAttribute("aria-label", "Help");
+  help.append(helpButton);
+
+  const windowControls = document.createElement("div");
+  const minimize = document.createElement("div");
+  minimize.setAttribute("role", "button");
+  minimize.setAttribute("aria-label", "Minimize");
+  windowControls.append(minimize);
+  trailing.append(inboxWrapper, help, windowControls);
+  return { help, inbox, inboxWrapper, trailing, windowControls };
+}
+
+function renderedText(node) {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (!node || typeof node !== "object") return "";
+  return (node.children ?? []).map(renderedText).join("");
+}
+
+async function deliverMutationRecords() {
+  await Promise.resolve();
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+}
+
 describe("ShareShield BetterDiscord lifecycle", () => {
   let frames;
 
@@ -135,6 +172,139 @@ describe("ShareShield BetterDiscord lifecycle", () => {
     expect(document.querySelectorAll("[data-ss-control-host]")).toHaveLength(1);
     plugin.stop();
     expect(document.querySelector("[data-ss-control-host]")).toBeNull();
+  });
+
+  test("the shield mounts between Inbox and Help in the semantic titlebar controls", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const { help, inboxWrapper, trailing } = createTitlebarFixture();
+    document.body.append(trailing);
+
+    const plugin = new ShareShield();
+    plugin.start();
+
+    const host = document.querySelector("[data-ss-control-host]");
+    expect(host?.parentElement).toBe(trailing);
+    expect(host?.previousElementSibling).toBe(inboxWrapper);
+    expect(host?.nextElementSibling).toBe(help);
+    expect(host?.className).toBe("ss-control-host--header");
+    plugin.stop();
+  });
+
+  test("an unrelated support link does not pull the shield out of the titlebar", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const page = document.createElement("main");
+    const supportArticle = document.createElement("a");
+    supportArticle.href = "https://support.discord.com/hc/en-us/articles/example";
+    supportArticle.textContent = "Read the support article";
+    const { help, inboxWrapper, trailing } = createTitlebarFixture();
+    page.append(supportArticle, trailing);
+    document.body.append(page);
+
+    const plugin = new ShareShield();
+    plugin.start();
+
+    const host = document.querySelector("[data-ss-control-host]");
+    expect(host?.parentElement).toBe(trailing);
+    expect(host?.previousElementSibling).toBe(inboxWrapper);
+    expect(host?.nextElementSibling).toBe(help);
+    plugin.stop();
+  });
+
+  test("a stable titlebar host skips repeated document-wide discovery", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const { trailing } = createTitlebarFixture();
+    document.body.append(trailing);
+    const plugin = new ShareShield();
+    plugin.start();
+
+    const querySelectorSpy = vi.spyOn(document, "querySelector");
+    const querySelectorAllSpy = vi.spyOn(document, "querySelectorAll");
+    plugin._ensureControlMount();
+    plugin._ensureControlMount();
+
+    expect(querySelectorSpy).not.toHaveBeenCalled();
+    expect(querySelectorAllSpy).not.toHaveBeenCalled();
+    plugin.stop();
+  });
+
+  test("a titlebar created after startup replaces the floating fallback without duplication", async () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const plugin = new ShareShield();
+    plugin.start();
+    expect(document.querySelector("[data-ss-control-host]")?.parentElement).toBe(document.body);
+
+    const { trailing } = createTitlebarFixture();
+    document.body.append(trailing);
+    await deliverMutationRecords();
+    frames.flushAll();
+
+    expect(document.querySelectorAll("[data-ss-control-host]")).toHaveLength(1);
+    expect(document.querySelector("[data-ss-control-host]")?.parentElement).toBe(trailing);
+    plugin.stop();
+  });
+
+  test("native titlebar replacement moves a still-connected shield to the new controls", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const first = createTitlebarFixture();
+    document.body.append(first.trailing);
+    const plugin = new ShareShield();
+    plugin.start();
+
+    const originalHost = document.querySelector("[data-ss-control-host]");
+    first.trailing.replaceChildren(originalHost);
+    const replacement = createTitlebarFixture();
+    document.body.append(replacement.trailing);
+    plugin._ensureControlMount();
+
+    const host = document.querySelector("[data-ss-control-host]");
+    expect(document.querySelectorAll("[data-ss-control-host]")).toHaveLength(1);
+    expect(host?.parentElement).toBe(replacement.trailing);
+    expect(host?.nextElementSibling).toBe(replacement.help);
+    plugin.stop();
+  });
+
+  test("a hidden connected titlebar is replaced by the visible titlebar", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const first = createTitlebarFixture();
+    document.body.append(first.trailing);
+    const plugin = new ShareShield();
+    plugin.start();
+
+    first.trailing.setAttribute("aria-hidden", "true");
+    const replacement = createTitlebarFixture();
+    document.body.append(replacement.trailing);
+    plugin.onSwitch();
+
+    const host = document.querySelector("[data-ss-control-host]");
+    expect(host?.parentElement).toBe(replacement.trailing);
+    expect(host?.nextElementSibling).toBe(replacement.help);
+    plugin.stop();
+  });
+
+  test("a native control inserted before Help keeps the shield next to Help", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const fixture = createTitlebarFixture();
+    document.body.append(fixture.trailing);
+    const plugin = new ShareShield();
+    plugin.start();
+
+    const nativeControl = document.createElement("button");
+    nativeControl.type = "button";
+    nativeControl.setAttribute("aria-label", "New Discord control");
+    fixture.trailing.insertBefore(nativeControl, fixture.help);
+    plugin._ensureControlMount();
+
+    const host = document.querySelector("[data-ss-control-host]");
+    expect(host?.previousElementSibling).toBe(nativeControl);
+    expect(host?.nextElementSibling).toBe(fixture.help);
+    plugin.stop();
   });
 
   test("protection, reveal, and panic transitions restore the DOM completely", () => {
@@ -196,6 +366,89 @@ describe("ShareShield BetterDiscord lifecycle", () => {
 
     window.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, code: "Backquote" }));
     expect(document.documentElement.classList.contains("ss-reveal")).toBe(false);
+    plugin.stop();
+  });
+
+  test("control and streaming labels expose reveal instead of claiming protection", () => {
+    const harness = createBetterDiscordHarness();
+    const shield = ShieldControl({
+      React: harness.React,
+      active: true,
+      hasProtection: true,
+      panic: false,
+      preset: "streaming",
+      reveal: true,
+      onPanic: vi.fn(),
+      onSelectPreset: vi.fn(),
+      onToggle: vi.fn(),
+    });
+    const indicator = StreamingIndicator({ React: harness.React, reveal: true });
+
+    expect(renderedText(shield)).toContain("Revealed");
+    expect(renderedText(shield)).not.toContain("Protected");
+    expect(renderedText(indicator)).toContain("visible");
+    expect(renderedText(indicator)).not.toContain("privacy active");
+  });
+
+  test("the titlebar shield consumes its click before toggling", () => {
+    const harness = createBetterDiscordHarness();
+    const onToggle = vi.fn();
+    const shield = ShieldControl({
+      React: harness.React,
+      active: true,
+      hasProtection: true,
+      panic: false,
+      preset: "screenshot",
+      reveal: false,
+      onPanic: vi.fn(),
+      onSelectPreset: vi.fn(),
+      onToggle,
+    });
+    const toggleButton = shield.children[0];
+    const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() };
+
+    toggleButton.props.onClick(event);
+
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(event.stopPropagation).toHaveBeenCalledOnce();
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  test("one quick action enables the selected screen-sharing preset", () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const plugin = new ShareShield();
+    plugin.start();
+    plugin.setProtectionOverride("profiles", false);
+
+    plugin.activatePreset("streaming");
+
+    expect(plugin.getSnapshot().active).toBe(true);
+    expect(plugin.getSnapshot().settings.preset).toBe("streaming");
+    expect(plugin.getSnapshot().settings.customOverrides).toEqual({});
+    expect(plugin.getSnapshot().effective.profiles).toBe(true);
+    expect(plugin.getSnapshot().effective.messageText).toBe(true);
+    expect(document.documentElement.classList.contains("ss-active")).toBe(true);
+    expect(document.documentElement.classList.contains("ss-preset-streaming")).toBe(true);
+    plugin.stop();
+  });
+
+  test("an active root class is repaired after a Discord view mutation", async () => {
+    const harness = createBetterDiscordHarness();
+    vi.stubGlobal("BdApi", harness.BdApiMock);
+    const plugin = new ShareShield();
+    plugin.start();
+    plugin.setActive(true);
+    frames.flushAll();
+
+    document.documentElement.classList.remove("ss-active");
+    const view = document.createElement("main");
+    document.body.append(view);
+    await deliverMutationRecords();
+    frames.flushAll();
+
+    expect(plugin.getSnapshot().active).toBe(true);
+    expect(document.documentElement.classList.contains("ss-active")).toBe(true);
     plugin.stop();
   });
 

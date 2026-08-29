@@ -20,6 +20,12 @@ const HEADER_RECONCILIATION_SELECTOR = [
   DIRECT_MESSAGE_ITEM_SELECTOR,
   CHANNEL_MARK_SELECTOR,
 ].join(", ");
+const HEADER_RECONCILIATION_ANCESTOR_SELECTOR = [
+  "header",
+  CHANNEL_ITEM_SELECTOR,
+  DIRECT_MESSAGE_ITEM_SELECTOR,
+  CHANNEL_MARK_SELECTOR,
+].join(", ");
 const CATEGORY_CUE_SELECTOR = [
   '[role="heading"]',
   '[aria-expanded="true"]',
@@ -63,7 +69,7 @@ function rootsRequireHeaderReconciliation(roots) {
   for (const root of roots) {
     if (!root?.closest) continue;
     try {
-      if (root.closest(HEADER_RECONCILIATION_SELECTOR)) return true;
+      if (root.closest(HEADER_RECONCILIATION_ANCESTOR_SELECTOR)) return true;
     } catch {
       // Static semantic selectors are isolated from unsupported DOM implementations.
     }

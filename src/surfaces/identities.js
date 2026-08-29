@@ -6,15 +6,11 @@ import {
   isPluginOwned,
   markAliasOrConceal,
 } from "./helpers.js";
+import { collectProfileContainers } from "./profileContainers.js";
 
 const definition = SURFACE_DEFINITIONS.identities;
 const MEMBER_SELECTOR = '[data-list-item-id^="members-"]';
 const MESSAGE_SELECTOR = '[data-list-item-id^="chat-messages"]';
-const PROFILE_SELECTORS = [
-  '[id^="user-profile-"]',
-  '[data-list-id^="user-profile"]',
-  '[data-list-item-id^="user-profile-"]',
-];
 const COMPACT_VISUAL_SELECTORS = ["img", "canvas", 'svg[role="img"]:not([aria-hidden="true"])'];
 
 function collectContainers(roots, selectors) {
@@ -130,10 +126,10 @@ export const identitiesHandler = Object.freeze({
     }
 
     if (context.flags.identities || context.flags.avatars) {
-      for (const container of collectContainers(roots, PROFILE_SELECTORS)) {
+      for (const { confidence, element: container } of collectProfileContainers(roots)) {
         if (isPluginOwned(container)) continue;
-        if (context.flags.identities) markIdentityTargets(container, "exact", context);
-        if (context.flags.avatars) markCompactVisuals(container, "exact", context);
+        if (context.flags.identities) markIdentityTargets(container, confidence, context);
+        if (context.flags.avatars) markCompactVisuals(container, confidence, context);
       }
     }
   },

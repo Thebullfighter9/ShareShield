@@ -191,6 +191,16 @@ export function createMaskingEngine({
 
   const activeHandlers = validateHandlers([...handlers]);
   const states = new Map(activeHandlers.map((handler) => [handler.id, createSurfaceState()]));
+  const handlersByAttribute = new Map(
+    activeHandlers.map((handler) => [handler.attribute, handler]),
+  );
+  const maskingAttributes = Object.freeze([
+    ...new Set([...activeHandlers.map((handler) => handler.attribute), ALIAS_ATTRIBUTE]),
+  ]);
+  const observedAttributes = Object.freeze([
+    ...new Set([...OBSERVED_SEMANTIC_ATTRIBUTES, ...maskingAttributes]),
+  ]);
+  const maskingSelector = maskingAttributes.map((attribute) => `[${attribute}]`).join(", ");
   const pendingLimit = normalizePendingLimit(maxPendingNodes);
   const pendingRoots = new Set();
 
@@ -226,8 +236,9 @@ export function createMaskingEngine({
     }
 
     try {
-      if (alias) element.setAttribute(ALIAS_ATTRIBUTE, alias);
-      else element.removeAttribute(ALIAS_ATTRIBUTE);
+      const current = element.getAttribute(ALIAS_ATTRIBUTE);
+      if (alias && current !== alias) element.setAttribute(ALIAS_ATTRIBUTE, alias);
+      else if (!alias && current !== null) element.removeAttribute(ALIAS_ATTRIBUTE);
     } catch {
       // A detached or proxied node is removed from evidence during pruning.
     }
@@ -331,7 +342,7 @@ export function createMaskingEngine({
 
     const previousMode = element.getAttribute(handler.attribute);
     const previousAlias = state.aliases.get(element) ?? null;
-    element.setAttribute(handler.attribute, mode);
+    if (previousMode !== mode) element.setAttribute(handler.attribute, mode);
 
     if (confidence === "exact") {
       state.partial.delete(element);
@@ -452,7 +463,7 @@ export function createMaskingEngine({
     return emitBatchCallbacks(reason);
   }
 
-  function processBatch(roots, reason) {
+  function processBatch(roots, reason, { prune = false } = {}) {
     if (!active || !scope) return coverageReport();
 
     let flags;
@@ -465,7 +476,8 @@ export function createMaskingEngine({
 
     for (const handler of activeHandlers) {
       const state = states.get(handler.id);
-      pruneSurface(handler, state);
+      const fullRefresh = reason === "refresh";
+      if (fullRefresh || prune) pruneSurface(handler, state);
       state.batches += 1;
       const previousError = state.lastBatchError;
       state.lastBatchError = false;
@@ -478,7 +490,6 @@ export function createMaskingEngine({
       }
 
       state.enabled = true;
-      const fullRefresh = reason === "refresh";
       const touched = fullRefresh ? new Set() : null;
       const context = Object.freeze({
         createAlias: (category, visibleText) => resolveAlias(state, category, visibleText),
@@ -519,7 +530,6 @@ export function createMaskingEngine({
 
       if (!fullRefresh && previousError) state.lastBatchError = true;
       if (batchFailed) state.errorCount += 1;
-      pruneSurface(handler, state);
     }
 
     return emitBatchCallbacks(reason);
@@ -554,8 +564,8 @@ export function createMaskingEngine({
     const shouldPrune = pendingPrune;
     pendingRoots.clear();
     pendingPrune = false;
-    if (roots.length > 0) processBatch(roots, "mutation");
-    else if (shouldPrune) processBatch([], "mutation-prune");
+    if (roots.length > 0) processBatch(roots, "mutation", { prune: shouldPrune });
+    else if (shouldPrune) processBatch([], "mutation-prune", { prune: true });
   }
 
   function schedulePendingBatch() {
@@ -604,13 +614,87 @@ export function createMaskingEngine({
     schedulePendingBatch();
   }
 
+  function currentAliasFor(element) {
+    for (const handler of activeHandlers) {
+      const alias = states.get(handler.id).aliases.get(element);
+      if (alias) return alias;
+    }
+    return null;
+  }
+
+  function ownedAttributeIsSynchronized(record) {
+    const element = record?.target;
+    const attribute = record?.attributeName;
+    if (!isElement(element) || !maskingAttributes.includes(attribute)) return false;
+
+    if (attribute === ALIAS_ATTRIBUTE) {
+      return element.getAttribute(ALIAS_ATTRIBUTE) === currentAliasFor(element);
+    }
+
+    const handler = handlersByAttribute.get(attribute);
+    if (!handler) return false;
+    const state = states.get(handler.id);
+    const tracked =
+      state.exact.has(element) || state.partial.has(element) || state.aliases.has(element);
+    const mode = element.getAttribute(attribute);
+    if (!tracked) return mode === null;
+    if (mode === null) return false;
+    return state.aliases.has(element) ? mode === MASK_MODES.ALIAS : VALID_MODES.has(mode);
+  }
+
+  function removedNodeContainsMask(node) {
+    if (!isElement(node)) return false;
+    for (const attribute of maskingAttributes) {
+      if (node.hasAttribute(attribute)) return true;
+    }
+    try {
+      return Boolean(node.querySelector(maskingSelector));
+    } catch {
+      return true;
+    }
+  }
+
   function handleMutations(records) {
     if (!active || (!Array.isArray(records) && typeof records?.[Symbol.iterator] !== "function")) {
       return;
     }
 
-    for (const record of records) {
+    const mutationRecords = [...records];
+    const additionCounts = new Map();
+    const compactTargets = new Set();
+    let totalAdditions = 0;
+    for (const record of mutationRecords) {
+      if (record?.type !== "childList" || !record.target) continue;
+      const count = record.addedNodes?.length ?? 0;
+      if (count === 0) continue;
+      totalAdditions += count;
+      const aggregate = (additionCounts.get(record.target) ?? 0) + count;
+      additionCounts.set(record.target, aggregate);
+      if (aggregate >= pendingLimit || pendingRoots.size + aggregate > pendingLimit) {
+        compactTargets.add(record.target);
+      }
+    }
+
+    if (totalAdditions >= pendingLimit || pendingRoots.size + totalAdditions > pendingLimit) {
+      for (const target of additionCounts.keys()) compactTargets.add(target);
+    }
+
+    const additionsCoalesceToScope = compactTargets.size >= pendingLimit;
+    if (additionsCoalesceToScope) {
+      coalesceToScope();
+      schedulePendingBatch();
+    }
+
+    const enqueuedCompactTargets = new Set();
+    for (const record of mutationRecords) {
       if (record?.type === "attributes") {
+        if (maskingAttributes.includes(record.attributeName)) {
+          if (ownedAttributeIsSynchronized(record)) continue;
+          pendingPrune = true;
+          enqueuePendingRoot(record.target);
+          schedulePendingBatch();
+          continue;
+        }
         enqueuePendingRoot(record.target);
         continue;
       }
@@ -621,8 +705,19 @@ export function createMaskingEngine({
       }
 
       if (record?.type === "childList") {
-        for (const node of record.addedNodes ?? []) enqueuePendingRoot(node);
-        if ((record.removedNodes?.length ?? 0) > 0) {
+        const addedNodes = [...(record.addedNodes ?? [])];
+        const removedNodes = [...(record.removedNodes ?? [])];
+        if (additionsCoalesceToScope) {
+          // The scope already represents every addition in this observer delivery.
+        } else if (compactTargets.has(record.target)) {
+          if (!enqueuedCompactTargets.has(record.target)) {
+            enqueuedCompactTargets.add(record.target);
+            enqueuePendingRoot(record.target);
+          }
+        } else {
+          for (const node of addedNodes) enqueuePendingRoot(node);
+        }
+        if (removedNodes.some((node) => removedNodeContainsMask(node))) {
           pendingPrune = true;
           schedulePendingBatch();
         }
@@ -662,7 +757,7 @@ export function createMaskingEngine({
     active = true;
     try {
       observer.observe(scope, {
-        attributeFilter: OBSERVED_SEMANTIC_ATTRIBUTES,
+        attributeFilter: observedAttributes,
         attributes: true,
         characterData: true,
         childList: true,

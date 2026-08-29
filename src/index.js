@@ -22,6 +22,15 @@ import { PROTECTION_LABELS, SettingsPanel } from "./ui/settingsPanel.js";
 const PLUGIN_NAME = "ShareShield";
 const SETTINGS_KEY = "settings";
 const STYLE_ID = "runtime";
+const INBOX_CONTROL_SELECTOR = 'button[aria-label="Inbox"], [role="button"][aria-label="Inbox"]';
+const HELP_LINK_SELECTOR =
+  'a[href^="https://support.discord.com"], a[href^="http://support.discord.com"]';
+const HELP_CONTROL_SELECTOR = 'button[aria-label="Help"], [role="button"][aria-label="Help"]';
+const WINDOW_CONTROL_SELECTOR = [
+  '[role="button"][aria-label="Minimize"]',
+  '[role="button"][aria-label="Maximize"]',
+  '[role="button"][aria-label="Close"]',
+].join(", ");
 const ROOT_STATE_CLASSES = Object.freeze([
   "ss-active",
   "ss-preset-screenshot",
@@ -72,6 +81,112 @@ function freezeSnapshotConfig(settings) {
   Object.freeze(config.hotkeys);
   Object.freeze(config.experimental);
   return Object.freeze(config);
+}
+
+function nearestSharedContainer(first, second, documentRef) {
+  let candidate = first;
+  while (candidate && candidate !== documentRef.body && candidate !== documentRef.documentElement) {
+    if (candidate.contains?.(second)) return candidate;
+    candidate = candidate.parentElement;
+  }
+  return null;
+}
+
+function directChildContaining(container, element) {
+  let candidate = element;
+  while (candidate?.parentElement && candidate.parentElement !== container) {
+    candidate = candidate.parentElement;
+  }
+  return candidate?.parentElement === container ? candidate : null;
+}
+
+function isHiddenTitlebarElement(element) {
+  if (element.closest?.('[aria-hidden="true"], [hidden], [inert]')) return true;
+  let current = element;
+  while (current) {
+    if (current.style?.display === "none" || current.style?.visibility === "hidden") return true;
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function ancestorDistance(element, ancestor) {
+  let distance = 0;
+  let current = element;
+  while (current && current !== ancestor) {
+    current = current.parentElement;
+    distance += 1;
+  }
+  return current === ancestor ? distance : Number.MAX_SAFE_INTEGER;
+}
+
+function elementDepth(element, documentRef) {
+  return ancestorDistance(element, documentRef.body);
+}
+
+function isSemanticHelpLink(link) {
+  return Boolean(
+    link && (link.matches?.(HELP_CONTROL_SELECTOR) || link.querySelector?.(HELP_CONTROL_SELECTOR)),
+  );
+}
+
+function findTitlebarMountInScope(scope, documentRef) {
+  const inboxes = [...scope.querySelectorAll(INBOX_CONTROL_SELECTOR)];
+  const helpLinks = [...scope.querySelectorAll(HELP_LINK_SELECTOR)].filter(isSemanticHelpLink);
+  const helpControls = [...scope.querySelectorAll(HELP_CONTROL_SELECTOR)];
+  const candidates = [];
+  const following = documentRef.defaultView?.Node?.DOCUMENT_POSITION_FOLLOWING ?? 4;
+
+  for (const inbox of inboxes) {
+    for (const help of [...helpLinks, ...helpControls]) {
+      if (isHiddenTitlebarElement(inbox) || isHiddenTitlebarElement(help)) continue;
+      if (inbox.closest("[data-ss-owned]") || help.closest("[data-ss-owned]")) continue;
+      const target = nearestSharedContainer(inbox, help, documentRef);
+      if (!target) continue;
+      const before = directChildContaining(target, help);
+      const inboxChild = directChildContaining(target, inbox);
+      if (!before || !inboxChild || before === inboxChild) continue;
+      if (!(inboxChild.compareDocumentPosition(before) & following)) continue;
+      const hasWindowControls = Boolean(target.querySelector(WINDOW_CONTROL_SELECTOR));
+      const supportLink = help.matches(HELP_LINK_SELECTOR)
+        ? help
+        : help.closest(HELP_LINK_SELECTOR);
+      if (!hasWindowControls && !isSemanticHelpLink(supportLink)) {
+        continue;
+      }
+      candidates.push({
+        before,
+        depth: elementDepth(target, documentRef),
+        distance: ancestorDistance(inbox, target) + ancestorDistance(help, target),
+        hasWindowControls,
+        inboxChild,
+        target,
+      });
+    }
+  }
+
+  candidates.sort(
+    (left, right) =>
+      Number(right.hasWindowControls) - Number(left.hasWindowControls) ||
+      left.distance - right.distance ||
+      right.depth - left.depth,
+  );
+  if (candidates.length === 0) return null;
+  const { before, inboxChild, target } = candidates[0];
+  return { before, inboxChild, target };
+}
+
+function findTitlebarMount(documentRef) {
+  return findTitlebarMountInScope(documentRef, documentRef);
+}
+
+function isCurrentTitlebarHost(host, documentRef) {
+  const parent = host?.parentElement;
+  if (!parent || parent === documentRef.body) return false;
+  const mount = findTitlebarMountInScope(parent, documentRef);
+  if (!mount || mount.target !== parent || host.nextElementSibling !== mount.before) return false;
+  const following = documentRef.defaultView?.Node?.DOCUMENT_POSITION_FOLLOWING ?? 4;
+  return Boolean(mount.inboxChild.compareDocumentPosition(host) & following);
 }
 
 export default class ShareShield {
@@ -194,6 +309,12 @@ export default class ShareShield {
     return React.createElement(SettingsPanel, { React, plugin: this });
   }
 
+  onSwitch() {
+    if (!this._running) return;
+    this._syncRootClasses();
+    this._ensureControlMount();
+  }
+
   subscribe(listener) {
     if (typeof listener !== "function") return () => {};
     this._listeners.add(listener);
@@ -223,10 +344,7 @@ export default class ShareShield {
       this._transitionHost = null;
     }
     this._applyState({ refreshMasks: true, useTransition: next });
-    this._showToast(
-      next ? "ShareShield protection enabled." : "ShareShield protection disabled.",
-      next ? "success" : "info",
-    );
+    this._showToast(next ? "ShareShield is on." : "ShareShield is off.", next ? "success" : "info");
   }
 
   setPanic(active) {
@@ -258,6 +376,30 @@ export default class ShareShield {
 
     next.preset = preset;
     this._commitSettings(next, { refreshMasks: true });
+  }
+
+  activatePreset(preset) {
+    if (!PRESET_ORDER.includes(preset) || !this._running) return;
+    const previousPreset = this._settings.preset;
+    const next = copyConfig(this._settings);
+    if (preset === "custom" && previousPreset !== "custom") {
+      next.customOverrides = { ...resolveProtection(this._settings) };
+    } else if (preset !== "custom") {
+      next.customOverrides = {};
+    }
+    next.preset = preset;
+
+    const wasActive = this._active;
+    this._settings = normalizeSettings(next);
+    this._settings.experimental.screenShareDetection = false;
+    this._saveSettings();
+    this._active = true;
+    this._reveal = false;
+    this._hotkeys?.reset();
+    this._applyState({ refreshMasks: true, useTransition: !wasActive });
+
+    const label = preset === "full" ? "Full Privacy" : preset[0].toUpperCase() + preset.slice(1);
+    this._showToast(`${label} mode is on.`, "success");
   }
 
   setProtectionOverride(key, value) {
@@ -450,6 +592,7 @@ export default class ShareShield {
       },
       onAfterBatch: () => {
         if (!this._running) return;
+        this._syncRootClasses();
         this._ensureControlMount();
         if (this._panic) this._applyPanicInert();
       },
@@ -472,12 +615,7 @@ export default class ShareShield {
     if (!this._running) return;
     if (useTransition && this._active && !this._panic) this._showTransitionShield();
 
-    this._clearRootClasses();
-    const root = document.documentElement;
-    root.classList.add(`ss-preset-${this._settings.preset}`);
-    if (this._active) root.classList.add("ss-active");
-    if (this._reveal && this._active && !this._panic) root.classList.add("ss-reveal");
-    if (this._panic) root.classList.add("ss-panic");
+    this._syncRootClasses();
 
     if (refreshMasks) {
       this._masking?.refresh();
@@ -493,14 +631,28 @@ export default class ShareShield {
   _ensureControlMount() {
     if (!this._running || !document.body) return;
     const position = this._settings.buttonPosition;
-    const headerToolbar =
-      position === "header"
-        ? [...document.querySelectorAll("header [role='toolbar']")].find(
-            (element) => element.isConnected && !element.closest("[data-ss-owned]"),
-          )
-        : null;
-    const target = headerToolbar ?? document.body;
-    const resolvedPosition = headerToolbar
+    const fixedPosition = position === "header" ? "top-right" : position;
+    const fixedClass = `ss-control-host--fixed ss-control-host--${fixedPosition}`;
+    if (this._controlHost?.isConnected) {
+      if (
+        position === "header" &&
+        this._controlHost.className === "ss-control-host--header" &&
+        isCurrentTitlebarHost(this._controlHost, document)
+      ) {
+        return;
+      }
+      if (
+        position !== "header" &&
+        this._controlHost.parentElement === document.body &&
+        this._controlHost.className === fixedClass
+      ) {
+        return;
+      }
+    }
+
+    const titlebarMount = position === "header" ? findTitlebarMount(document) : null;
+    const target = titlebarMount?.target ?? document.body;
+    const resolvedPosition = titlebarMount
       ? "header"
       : position === "header"
         ? "top-right"
@@ -515,6 +667,13 @@ export default class ShareShield {
       this._controlHost.parentElement === target &&
       this._controlHost.className === desiredClass
     ) {
+      if (
+        resolvedPosition === "header" &&
+        titlebarMount?.before?.parentElement === target &&
+        this._controlHost.nextElementSibling !== titlebarMount.before
+      ) {
+        target.insertBefore(this._controlHost, titlebarMount.before);
+      }
       return;
     }
 
@@ -523,7 +682,11 @@ export default class ShareShield {
     host.setAttribute("data-ss-control-host", "");
     host.setAttribute("data-ss-owned", "control");
     host.className = desiredClass;
-    target.append(host);
+    if (titlebarMount?.before?.parentElement === target) {
+      target.insertBefore(host, titlebarMount.before);
+    } else {
+      target.append(host);
+    }
     this._controlHost = host;
     this._controlRoot = this._getReactDOM().createRoot(host);
     this._renderControl();
@@ -536,8 +699,12 @@ export default class ShareShield {
       React.createElement(ShieldControl, {
         React,
         active: this._active,
+        hasProtection: Object.values(this._getConfiguredFlags()).some(Boolean),
         preset: this._settings.preset,
         panic: this._panic,
+        reveal: this._reveal,
+        onPanic: () => this.setPanic(true),
+        onSelectPreset: (preset) => this.activatePreset(preset),
         onToggle: () => this.setActive(!this._active),
       }),
     );
@@ -564,16 +731,18 @@ export default class ShareShield {
       this._disposeStreamingIndicator();
       return;
     }
-    if (this._streamingHost?.isConnected) return;
-
-    const host = this._api.DOM.createElement("div");
-    host.setAttribute("data-ss-streaming-indicator", "");
-    host.setAttribute("data-ss-owned", "streaming-indicator");
-    document.body.append(host);
-    this._streamingHost = host;
-    this._streamingRoot = this._getReactDOM().createRoot(host);
+    if (!this._streamingHost?.isConnected) {
+      const host = this._api.DOM.createElement("div");
+      host.setAttribute("data-ss-streaming-indicator", "");
+      host.setAttribute("data-ss-owned", "streaming-indicator");
+      document.body.append(host);
+      this._streamingHost = host;
+      this._streamingRoot = this._getReactDOM().createRoot(host);
+    }
     const React = this._getReact();
-    this._streamingRoot.render(React.createElement(StreamingIndicator, { React }));
+    this._streamingRoot.render(
+      React.createElement(StreamingIndicator, { React, reveal: this._reveal }),
+    );
   }
 
   _disposeStreamingIndicator() {
@@ -788,6 +957,17 @@ export default class ShareShield {
 
   _clearRootClasses() {
     document.documentElement?.classList.remove(...ROOT_STATE_CLASSES);
+  }
+
+  _syncRootClasses() {
+    const root = document.documentElement;
+    if (!root) return;
+    for (const preset of PRESET_ORDER) {
+      root.classList.toggle(`ss-preset-${preset}`, preset === this._settings.preset);
+    }
+    root.classList.toggle("ss-active", this._active);
+    root.classList.toggle("ss-reveal", this._reveal && this._active && !this._panic);
+    root.classList.toggle("ss-panic", this._panic);
   }
 
   _removeStalePluginUi() {

@@ -1,5 +1,6 @@
 import { createMaskingEngine } from "../../src/masking/createMaskingEngine.js";
 import { SURFACE_DEFINITIONS } from "../../src/masking/constants.js";
+import channelsHandler from "../../src/surfaces/channels.js";
 
 function setDimensions(element, width, height = width) {
   Object.defineProperties(element, {
@@ -159,6 +160,31 @@ function createProfileFixture() {
   return { account, activity, name, profile };
 }
 
+function createProfileSidebarFixture() {
+  const profile = document.createElement("aside");
+  profile.setAttribute("role", "complementary");
+  profile.setAttribute("aria-labelledby", "sidebar-profile-name");
+
+  const header = document.createElement("header");
+  const avatar = document.createElement("img");
+  avatar.alt = "";
+  setDimensions(avatar, 80);
+  const name = document.createElement("h2");
+  name.id = "sidebar-profile-name";
+  name.textContent = "Private Friend";
+  const action = document.createElement("button");
+  action.type = "button";
+  action.textContent = "Message";
+  header.append(avatar, name, action);
+
+  const activity = document.createElement("span");
+  activity.setAttribute("role", "status");
+  activity.textContent = "Playing a private game";
+  profile.append(header, activity);
+  document.body.append(profile);
+  return { action, activity, avatar, name, profile };
+}
+
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
   document.body.replaceChildren();
@@ -312,6 +338,40 @@ test("a channel row added after the main view re-evaluates the existing header",
   engine.stop();
 });
 
+test("an unrelated message mutation does not trigger document-wide channel reconciliation", async () => {
+  window.history.replaceState(null, "", "/channels/123/456");
+  const frames = createFrameHarness();
+  const { main } = createChannelHeaderFixture("general");
+  const message = document.createElement("span");
+  message.textContent = "First";
+  main.append(message);
+  for (let index = 0; index < 100; index += 1) {
+    const channel = document.createElement("div");
+    channel.setAttribute("data-list-item-id", `channels___${index}`);
+    channel.textContent = `channel-${index}`;
+    document.body.append(channel);
+  }
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [channelsHandler],
+    aliasRegistry: { alias: () => "Channel 01" },
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ channels: true }),
+  });
+  engine.start();
+
+  const documentQuerySpy = vi.spyOn(document, "querySelectorAll");
+  documentQuerySpy.mockClear();
+  message.firstChild.data = "Second";
+  await deliverMutationRecords();
+  frames.flush();
+
+  expect(documentQuerySpy).not.toHaveBeenCalled();
+  engine.stop();
+});
+
 test("a channel row declassified in place removes stale row and header evidence", async () => {
   const frames = createFrameHarness();
   const { heading } = createChannelHeaderFixture("secret-channel");
@@ -433,6 +493,93 @@ test("identity-only protection also masks a recognized profile name", () => {
 
   expect(fixture.name.getAttribute(attribute)).toBe("alias");
   expectUnmarked(attribute, fixture.profile, fixture.activity, fixture.account);
+  engine.stop();
+});
+
+test("streaming protections conceal a semantic right-side profile panel", () => {
+  const fixture = createProfileSidebarFixture();
+  const attribute = SURFACE_DEFINITIONS.profiles.attribute;
+  const engine = startEngine({
+    activities: true,
+    avatars: true,
+    connectedAccounts: true,
+    identities: true,
+    profiles: true,
+  });
+
+  expect(fixture.profile.getAttribute(attribute)).toBe("conceal");
+  engine.stop();
+});
+
+test("streaming protections conceal a profile sidebar without heading metadata", () => {
+  const fixture = createProfileSidebarFixture();
+  fixture.profile.removeAttribute("aria-labelledby");
+  const plainName = document.createElement("span");
+  plainName.textContent = fixture.name.textContent;
+  fixture.name.replaceWith(plainName);
+  const attribute = SURFACE_DEFINITIONS.profiles.attribute;
+  const engine = startEngine({
+    activities: true,
+    connectedAccounts: true,
+    profiles: true,
+  });
+
+  expect(fixture.profile.getAttribute(attribute)).toBe("conceal");
+  engine.stop();
+});
+
+test("a right-side profile mounted after startup is masked in the next frame", async () => {
+  const frames = createFrameHarness();
+  const engine = startEngine(
+    { activities: true, connectedAccounts: true, profiles: true },
+    {
+      cancelAnimationFrame: (id) => frames.cancel(id),
+      requestAnimationFrame: (callback) => frames.request(callback),
+    },
+  );
+  const fixture = createProfileSidebarFixture();
+  await deliverMutationRecords();
+  expect(frames.size).toBe(1);
+  frames.flush();
+
+  expect(fixture.profile.getAttribute(SURFACE_DEFINITIONS.profiles.attribute)).toBe("conceal");
+  engine.stop();
+});
+
+test.each([
+  ["identity", { identities: true }, "name", "alias"],
+  ["avatar", { avatars: true }, "avatar", "visual"],
+])("%s protection recognizes the right-side profile panel", (_label, flags, key, mode) => {
+  const fixture = createProfileSidebarFixture();
+  const attribute = SURFACE_DEFINITIONS.identities.attribute;
+  const engine = startEngine(flags);
+
+  expect(fixture[key].getAttribute(attribute)).toBe(mode);
+  engine.stop();
+});
+
+test("a member-list complementary region is not classified as a profile", () => {
+  const memberList = document.createElement("aside");
+  memberList.setAttribute("role", "complementary");
+  memberList.setAttribute("aria-labelledby", "member-list-title");
+  const title = document.createElement("h2");
+  title.id = "member-list-title";
+  title.textContent = "Members";
+  const largeImage = document.createElement("img");
+  setDimensions(largeImage, 80);
+  const member = document.createElement("div");
+  member.setAttribute("data-list-item-id", "members-1");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Member options";
+  member.append(largeImage, button);
+  memberList.append(title, member);
+  document.body.append(memberList);
+
+  const attribute = SURFACE_DEFINITIONS.profiles.attribute;
+  const engine = startEngine({ activities: true, connectedAccounts: true, profiles: true });
+
+  expect(memberList.hasAttribute(attribute)).toBe(false);
   engine.stop();
 });
 

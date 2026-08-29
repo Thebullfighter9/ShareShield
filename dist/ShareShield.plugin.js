@@ -1,7 +1,7 @@
 /**
  * @name ShareShield
  * @author Thebullfighter9
- * @version 1.0.0
+ * @version 1.0.1
  * @description Adds local, reversible visual privacy masks for screenshots, recordings, and screen sharing.
  */
 /******/ (() => {
@@ -1265,6 +1265,19 @@
 
         const activeHandlers = validateHandlers([...handlers]);
         const states = new Map(activeHandlers.map((handler) => [handler.id, createSurfaceState()]));
+        const handlersByAttribute = new Map(
+          activeHandlers.map((handler) => [handler.attribute, handler]),
+        );
+        const maskingAttributes = Object.freeze([
+          ...new Set([
+            ...activeHandlers.map((handler) => handler.attribute),
+            _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .ALIAS_ATTRIBUTE */._g,
+          ]),
+        ]);
+        const observedAttributes = Object.freeze([
+          ...new Set([...OBSERVED_SEMANTIC_ATTRIBUTES, ...maskingAttributes]),
+        ]);
+        const maskingSelector = maskingAttributes.map((attribute) => `[${attribute}]`).join(", ");
         const pendingLimit = normalizePendingLimit(maxPendingNodes);
         const pendingRoots = new Set();
 
@@ -1302,12 +1315,15 @@
           }
 
           try {
-            if (alias)
+            const current = element.getAttribute(
+              _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .ALIAS_ATTRIBUTE */._g,
+            );
+            if (alias && current !== alias)
               element.setAttribute(
                 _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .ALIAS_ATTRIBUTE */._g,
                 alias,
               );
-            else
+            else if (!alias && current !== null)
               element.removeAttribute(
                 _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .ALIAS_ATTRIBUTE */._g,
               );
@@ -1422,7 +1438,7 @@
 
           const previousMode = element.getAttribute(handler.attribute);
           const previousAlias = state.aliases.get(element) ?? null;
-          element.setAttribute(handler.attribute, mode);
+          if (previousMode !== mode) element.setAttribute(handler.attribute, mode);
 
           if (confidence === "exact") {
             state.partial.delete(element);
@@ -1545,7 +1561,7 @@
           return emitBatchCallbacks(reason);
         }
 
-        function processBatch(roots, reason) {
+        function processBatch(roots, reason, { prune = false } = {}) {
           if (!active || !scope) return coverageReport();
 
           let flags;
@@ -1558,7 +1574,8 @@
 
           for (const handler of activeHandlers) {
             const state = states.get(handler.id);
-            pruneSurface(handler, state);
+            const fullRefresh = reason === "refresh";
+            if (fullRefresh || prune) pruneSurface(handler, state);
             state.batches += 1;
             const previousError = state.lastBatchError;
             state.lastBatchError = false;
@@ -1571,7 +1588,6 @@
             }
 
             state.enabled = true;
-            const fullRefresh = reason === "refresh";
             const touched = fullRefresh ? new Set() : null;
             const context = Object.freeze({
               createAlias: (category, visibleText) => resolveAlias(state, category, visibleText),
@@ -1616,7 +1632,6 @@
 
             if (!fullRefresh && previousError) state.lastBatchError = true;
             if (batchFailed) state.errorCount += 1;
-            pruneSurface(handler, state);
           }
 
           return emitBatchCallbacks(reason);
@@ -1653,8 +1668,8 @@
           const shouldPrune = pendingPrune;
           pendingRoots.clear();
           pendingPrune = false;
-          if (roots.length > 0) processBatch(roots, "mutation");
-          else if (shouldPrune) processBatch([], "mutation-prune");
+          if (roots.length > 0) processBatch(roots, "mutation", { prune: shouldPrune });
+          else if (shouldPrune) processBatch([], "mutation-prune", { prune: true });
         }
 
         function schedulePendingBatch() {
@@ -1703,6 +1718,52 @@
           schedulePendingBatch();
         }
 
+        function currentAliasFor(element) {
+          for (const handler of activeHandlers) {
+            const alias = states.get(handler.id).aliases.get(element);
+            if (alias) return alias;
+          }
+          return null;
+        }
+
+        function ownedAttributeIsSynchronized(record) {
+          const element = record?.target;
+          const attribute = record?.attributeName;
+          if (!isElement(element) || !maskingAttributes.includes(attribute)) return false;
+
+          if (attribute === _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .ALIAS_ATTRIBUTE */._g) {
+            return (
+              element.getAttribute(
+                _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .ALIAS_ATTRIBUTE */._g,
+              ) === currentAliasFor(element)
+            );
+          }
+
+          const handler = handlersByAttribute.get(attribute);
+          if (!handler) return false;
+          const state = states.get(handler.id);
+          const tracked =
+            state.exact.has(element) || state.partial.has(element) || state.aliases.has(element);
+          const mode = element.getAttribute(attribute);
+          if (!tracked) return mode === null;
+          if (mode === null) return false;
+          return state.aliases.has(element)
+            ? mode === _constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .MASK_MODES */.Iu.ALIAS
+            : VALID_MODES.has(mode);
+        }
+
+        function removedNodeContainsMask(node) {
+          if (!isElement(node)) return false;
+          for (const attribute of maskingAttributes) {
+            if (node.hasAttribute(attribute)) return true;
+          }
+          try {
+            return Boolean(node.querySelector(maskingSelector));
+          } catch {
+            return true;
+          }
+        }
+
         function handleMutations(records) {
           if (
             !active ||
@@ -1711,8 +1772,42 @@
             return;
           }
 
-          for (const record of records) {
+          const mutationRecords = [...records];
+          const additionCounts = new Map();
+          const compactTargets = new Set();
+          let totalAdditions = 0;
+          for (const record of mutationRecords) {
+            if (record?.type !== "childList" || !record.target) continue;
+            const count = record.addedNodes?.length ?? 0;
+            if (count === 0) continue;
+            totalAdditions += count;
+            const aggregate = (additionCounts.get(record.target) ?? 0) + count;
+            additionCounts.set(record.target, aggregate);
+            if (aggregate >= pendingLimit || pendingRoots.size + aggregate > pendingLimit) {
+              compactTargets.add(record.target);
+            }
+          }
+
+          if (totalAdditions >= pendingLimit || pendingRoots.size + totalAdditions > pendingLimit) {
+            for (const target of additionCounts.keys()) compactTargets.add(target);
+          }
+
+          const additionsCoalesceToScope = compactTargets.size >= pendingLimit;
+          if (additionsCoalesceToScope) {
+            coalesceToScope();
+            schedulePendingBatch();
+          }
+
+          const enqueuedCompactTargets = new Set();
+          for (const record of mutationRecords) {
             if (record?.type === "attributes") {
+              if (maskingAttributes.includes(record.attributeName)) {
+                if (ownedAttributeIsSynchronized(record)) continue;
+                pendingPrune = true;
+                enqueuePendingRoot(record.target);
+                schedulePendingBatch();
+                continue;
+              }
               enqueuePendingRoot(record.target);
               continue;
             }
@@ -1723,8 +1818,19 @@
             }
 
             if (record?.type === "childList") {
-              for (const node of record.addedNodes ?? []) enqueuePendingRoot(node);
-              if ((record.removedNodes?.length ?? 0) > 0) {
+              const addedNodes = [...(record.addedNodes ?? [])];
+              const removedNodes = [...(record.removedNodes ?? [])];
+              if (additionsCoalesceToScope) {
+                // The scope already represents every addition in this observer delivery.
+              } else if (compactTargets.has(record.target)) {
+                if (!enqueuedCompactTargets.has(record.target)) {
+                  enqueuedCompactTargets.add(record.target);
+                  enqueuePendingRoot(record.target);
+                }
+              } else {
+                for (const node of addedNodes) enqueuePendingRoot(node);
+              }
+              if (removedNodes.some((node) => removedNodeContainsMask(node))) {
                 pendingPrune = true;
                 schedulePendingBatch();
               }
@@ -1768,7 +1874,7 @@
           active = true;
           try {
             observer.observe(scope, {
-              attributeFilter: OBSERVED_SEMANTIC_ATTRIBUTES,
+              attributeFilter: observedAttributes,
               attributes: true,
               characterData: true,
               childList: true,
@@ -1975,6 +2081,12 @@
         DIRECT_MESSAGE_ITEM_SELECTOR,
         CHANNEL_MARK_SELECTOR,
       ].join(", ");
+      const HEADER_RECONCILIATION_ANCESTOR_SELECTOR = [
+        "header",
+        CHANNEL_ITEM_SELECTOR,
+        DIRECT_MESSAGE_ITEM_SELECTOR,
+        CHANNEL_MARK_SELECTOR,
+      ].join(", ");
       const CATEGORY_CUE_SELECTOR = [
         '[role="heading"]',
         '[aria-expanded="true"]',
@@ -2027,7 +2139,7 @@
         for (const root of roots) {
           if (!root?.closest) continue;
           try {
-            if (root.closest(HEADER_RECONCILIATION_SELECTOR)) return true;
+            if (root.closest(HEADER_RECONCILIATION_ANCESTOR_SELECTOR)) return true;
           } catch {
             // Static semantic selectors are isolated from unsupported DOM implementations.
           }
@@ -2293,18 +2405,80 @@
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH
           .directMessages;
       const DIRECT_MESSAGE_ROW_SELECTOR = '[data-list-item-id^="private-channels-"]';
-      const LABEL_OWNER_SELECTOR = 'a[href^="/channels/@me/"][aria-labelledby]';
+      const DIRECT_MESSAGE_MARK_SELECTOR = `[${definition.attribute}]`;
       const NON_NAME_TARGET_SELECTOR = 'button, [role="button"], img, video, canvas';
       const VISUAL_SELECTORS = Object.freeze(["img", "video", "canvas"]);
 
-      function findReferencedName(row, documentRef) {
+      function isConversationAnchor(anchor, documentRef) {
+        if (!anchor?.matches?.("a[href]")) return false;
+
+        try {
+          const base = new URL(documentRef.baseURI);
+          const url = new URL(anchor.getAttribute("href"), base);
+          return url.origin === base.origin && /^\/channels\/@me\/\d+\/?$/u.test(url.pathname);
+        } catch {
+          return false;
+        }
+      }
+
+      function findConversationAnchor(row, documentRef) {
+        for (const anchor of (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [row],
+          "a[href]",
+        )) {
+          if (isConversationAnchor(anchor, documentRef)) return anchor;
+        }
+        return null;
+      }
+
+      function collectRows(roots) {
+        const rows = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          DIRECT_MESSAGE_ROW_SELECTOR,
+        );
+        for (const root of roots) {
+          if (!root?.closest) continue;
+          try {
+            const row = root.closest(DIRECT_MESSAGE_ROW_SELECTOR);
+            if (row) rows.add(row);
+          } catch {
+            // The static semantic selector is isolated from unsupported DOM implementations.
+          }
+        }
+        return rows;
+      }
+
+      function clearOwnedMarks(row, context) {
+        for (const element of (0,
+        _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          [row],
+          DIRECT_MESSAGE_MARK_SELECTOR,
+        )) {
+          context.unmark(element);
+        }
+      }
+
+      function clearTouchedMarks(roots, context) {
+        const marked = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
+          roots,
+          DIRECT_MESSAGE_MARK_SELECTOR,
+        );
+        for (const root of roots) {
+          try {
+            const ancestor = root?.closest?.(DIRECT_MESSAGE_MARK_SELECTOR);
+            if (ancestor) marked.add(ancestor);
+          } catch {
+            // The plugin-owned attribute selector is static.
+          }
+        }
+        for (const element of marked) context.unmark(element);
+      }
+
+      function findReferencedName(row, anchor, documentRef) {
         if (typeof documentRef?.getElementById !== "function") return null;
 
         const candidates = new Set();
-        const labelOwners = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
-          [row],
-          LABEL_OWNER_SELECTOR,
-        );
+        const labelOwners = new Set([anchor]);
         if (row.hasAttribute?.("aria-labelledby")) labelOwners.add(row);
 
         for (const owner of labelOwners) {
@@ -2352,17 +2526,18 @@
         process(roots, context) {
           const protectNames = context.flags.directMessages === true;
           const protectAvatars = context.flags.avatars === true;
-          const exactMatches = (0,
-          _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
-            roots,
-            DIRECT_MESSAGE_ROW_SELECTOR,
-          );
+          clearTouchedMarks(roots, context);
+          const rows = collectRows(roots);
 
-          for (const row of exactMatches) {
+          for (const row of rows) {
             if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(row))
               continue;
+            clearOwnedMarks(row, context);
 
-            const name = protectNames ? findReferencedName(row, context.document) : null;
+            const anchor = findConversationAnchor(row, context.document);
+            if (!anchor) continue;
+
+            const name = protectNames ? findReferencedName(row, anchor, context.document) : null;
             if (name)
               (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .markAliasOrConceal */.Sv)(
                 name,
@@ -2614,16 +2789,13 @@
       /* harmony import */ var _helpers_js__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(
         "./src/surfaces/helpers.js",
       );
+      /* harmony import */ var _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ =
+        __webpack_require__("./src/surfaces/profileContainers.js");
 
       const definition =
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH.identities;
       const MEMBER_SELECTOR = '[data-list-item-id^="members-"]';
       const MESSAGE_SELECTOR = '[data-list-item-id^="chat-messages"]';
-      const PROFILE_SELECTORS = [
-        '[id^="user-profile-"]',
-        '[data-list-id^="user-profile"]',
-        '[data-list-item-id^="user-profile-"]',
-      ];
       const COMPACT_VISUAL_SELECTORS = [
         "img",
         "canvas",
@@ -2791,11 +2963,14 @@
           }
 
           if (context.flags.identities || context.flags.avatars) {
-            for (const container of collectContainers(roots, PROFILE_SELECTORS)) {
+            for (const { confidence, element: container } of (0,
+            _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ /* .collectProfileContainers */.U)(
+              roots,
+            )) {
               if ((0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isPluginOwned */.ZP)(container))
                 continue;
-              if (context.flags.identities) markIdentityTargets(container, "exact", context);
-              if (context.flags.avatars) markCompactVisuals(container, "exact", context);
+              if (context.flags.identities) markIdentityTargets(container, confidence, context);
+              if (context.flags.avatars) markCompactVisuals(container, confidence, context);
             }
           }
         },
@@ -3627,6 +3802,124 @@
       /***/
     },
 
+    /***/ "./src/surfaces/profileContainers.js"(
+      __unused_webpack_module,
+      __webpack_exports__,
+      __webpack_require__,
+    ) {
+      /* harmony export */ __webpack_require__.d(__webpack_exports__, {
+        /* harmony export */ U: () => /* binding */ collectProfileContainers,
+        /* harmony export */
+      });
+      /* unused harmony export EXACT_PROFILE_SELECTORS */
+      /* harmony import */ var _helpers_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(
+        "./src/surfaces/helpers.js",
+      );
+
+      const EXACT_PROFILE_SELECTORS = Object.freeze([
+        '[id^="user-profile-"]',
+        '[data-list-id^="user-profile"]',
+        '[data-list-item-id^="user-profile-"]',
+      ]);
+      const SIDEBAR_SELECTORS = Object.freeze(["aside", '[role="complementary"]']);
+
+      function collectContainers(roots, selectors) {
+        const selectorList = Array.isArray(selectors) ? selectors : [selectors];
+        const matches = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .collectMatches */.AU)(
+          roots,
+          selectorList,
+        );
+
+        for (const root of roots) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isElement */.vq)(root)) continue;
+          for (const selector of selectorList) {
+            try {
+              const ancestor = root.closest(selector);
+              if (ancestor) matches.add(ancestor);
+            } catch {
+              // Static semantic selectors are isolated from unsupported DOM implementations.
+            }
+          }
+        }
+
+        return matches;
+      }
+
+      function hasSubstantialImage(container, minimumSize) {
+        for (const image of (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .collectMatches */.AU)(
+          [container],
+          "img",
+        )) {
+          if (
+            !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isPluginOwned */.ZP)(image) &&
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isSubstantialVisual */.hb)(
+              image,
+              minimumSize,
+            )
+          )
+            return true;
+        }
+        return false;
+      }
+
+      function isLikelyProfileDialog(element) {
+        return (
+          hasSubstantialImage(element, 48) &&
+          Boolean(element.querySelector?.('button, [role="button"]'))
+        );
+      }
+
+      function isLikelyProfileSidebar(element) {
+        if (element.querySelector?.('[data-list-item-id^="members-"]')) return false;
+        if (!hasSubstantialImage(element, 64)) return false;
+        return Boolean(element.querySelector?.('button, [role="button"]'));
+      }
+
+      function overlapsExactProfile(container, exactProfiles) {
+        for (const exact of exactProfiles) {
+          if (container === exact || container.contains(exact) || exact.contains(container))
+            return true;
+        }
+        return false;
+      }
+
+      function collectProfileContainers(roots) {
+        const candidates = [];
+        const exactProfiles = collectContainers(roots, EXACT_PROFILE_SELECTORS);
+
+        for (const element of exactProfiles) {
+          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isPluginOwned */.ZP)(element))
+            candidates.push({ confidence: "exact", element });
+        }
+
+        for (const element of collectContainers(roots, '[role="dialog"]')) {
+          if (
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isPluginOwned */.ZP)(element) ||
+            overlapsExactProfile(element, exactProfiles) ||
+            !isLikelyProfileDialog(element)
+          ) {
+            continue;
+          }
+          candidates.push({ confidence: "partial", element });
+        }
+
+        for (const element of collectContainers(roots, SIDEBAR_SELECTORS)) {
+          if (
+            (0, _helpers_js__WEBPACK_IMPORTED_MODULE_0__ /* .isPluginOwned */.ZP)(element) ||
+            overlapsExactProfile(element, exactProfiles) ||
+            !isLikelyProfileSidebar(element)
+          ) {
+            continue;
+          }
+          candidates.push({ confidence: "partial", element });
+        }
+
+        return candidates;
+      }
+
+      /***/
+    },
+
     /***/ "./src/surfaces/profiles.js"(
       __unused_webpack_module,
       __webpack_exports__,
@@ -3638,44 +3931,11 @@
       /* harmony import */ var _helpers_js__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(
         "./src/surfaces/helpers.js",
       );
+      /* harmony import */ var _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ =
+        __webpack_require__("./src/surfaces/profileContainers.js");
 
       const definition =
         _masking_constants_js__WEBPACK_IMPORTED_MODULE_0__ /* .SURFACE_DEFINITIONS */.HH.profiles;
-      const EXACT_PROFILE_SELECTORS = [
-        '[id^="user-profile-"]',
-        '[data-list-id^="user-profile"]',
-        '[data-list-item-id^="user-profile-"]',
-      ];
-
-      function isLikelyProfileDialog(element) {
-        const image = element.querySelector?.("img");
-        if (
-          !image ||
-          !(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isSubstantialVisual */.hb)(image, 48)
-        )
-          return false;
-        return Boolean(element.querySelector?.('button, [role="button"]'));
-      }
-
-      function collectContainers(roots, selectors) {
-        const selectorList = Array.isArray(selectors) ? selectors : [selectors];
-        const matches = (0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .collectMatches */.AU)(
-          roots,
-          selectorList,
-        );
-        for (const root of roots) {
-          if (!(0, _helpers_js__WEBPACK_IMPORTED_MODULE_1__ /* .isElement */.vq)(root)) continue;
-          for (const selector of selectorList) {
-            try {
-              const ancestor = root.closest(selector);
-              if (ancestor) matches.add(ancestor);
-            } catch {
-              // Static semantic selectors are isolated from unsupported DOM implementations.
-            }
-          }
-        }
-        return matches;
-      }
 
       function referencedElements(container, attribute) {
         const matches = new Set();
@@ -3807,13 +4067,11 @@
       const profilesHandler = Object.freeze({
         ...definition,
         process(roots, context) {
-          for (const element of collectContainers(roots, '[role="dialog"]')) {
-            if (!isLikelyProfileDialog(element)) continue;
-            processProfile(element, "partial", context);
-          }
-
-          for (const element of collectContainers(roots, EXACT_PROFILE_SELECTORS)) {
-            processProfile(element, "exact", context);
+          for (const { confidence, element } of (0,
+          _profileContainers_js__WEBPACK_IMPORTED_MODULE_2__ /* .collectProfileContainers */.U)(
+            roots,
+          )) {
+            processProfile(element, confidence, context);
           }
         },
       });
@@ -3980,40 +4238,131 @@
         custom: "Custom",
       });
 
-      /**
-       * Plugin-owned privacy toggle. Keeping this component independent from Discord's
-       * private component tree makes it safe to remove without patching a render path.
-       */
-      function ShieldControl({ React, active, preset, panic, onToggle }) {
+      function ShieldIcon({ React }) {
+        return React.createElement(
+          "svg",
+          {
+            className: "ss-shield-button__icon",
+            viewBox: "0 0 24 24",
+            width: "18",
+            height: "18",
+            "aria-hidden": true,
+          },
+          React.createElement("path", {
+            fill: "currentColor",
+            d: "M12 2 20 5.5v5.8c0 5.1-3.4 8.9-8 10.7-4.6-1.8-8-5.6-8-10.7V5.5L12 2Zm0 3.1L7 7.3v4c0 3.4 2 6.1 5 7.6 3-1.5 5-4.2 5-7.6v-4l-5-2.2Z",
+          }),
+        );
+      }
+
+      function runMenuAction(event, action) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget.closest("details")?.removeAttribute("open");
+        action?.();
+      }
+
+      function ShieldControl({
+        React,
+        active,
+        hasProtection,
+        preset,
+        panic,
+        reveal,
+        onPanic,
+        onSelectPreset,
+        onToggle,
+      }) {
         const label = panic
           ? "Privacy screen active"
-          : active
-            ? `${PRESET_LABELS[preset] ?? "Custom"} protection active`
-            : "Privacy protection off";
+          : reveal && active
+            ? "Content temporarily revealed"
+            : active && !hasProtection
+              ? "ShareShield is on with no masks enabled"
+              : active
+                ? `${PRESET_LABELS[preset] ?? "Custom"} mode is on`
+                : "ShareShield is off";
+        const shortLabel = panic
+          ? "Panic"
+          : reveal && active
+            ? "Revealed"
+            : active && !hasProtection
+              ? "No masks"
+              : active
+                ? preset === "streaming"
+                  ? "Streaming on"
+                  : "Shield on"
+                : "ShareShield";
 
         return React.createElement(
-          "button",
-          {
-            type: "button",
-            className: `ss-shield-button${active || panic ? " ss-shield-button--active" : ""}`,
-            "aria-pressed": active || panic,
-            "aria-label": `${label}. Toggle ShareShield.`,
-            title: `${label}. Click to toggle.`,
-            onClick: onToggle,
-          },
+          "div",
+          { className: "ss-shield-control", onClick: (event) => event.stopPropagation() },
           React.createElement(
-            "span",
-            { className: "ss-shield-button__icon", "aria-hidden": true },
-            "🛡",
+            "button",
+            {
+              type: "button",
+              className: [
+                "ss-shield-button",
+                active || panic ? "ss-shield-button--active" : "",
+                reveal && active ? "ss-shield-button--revealed" : "",
+              ]
+                .filter(Boolean)
+                .join(" "),
+              "aria-pressed": active || panic,
+              "aria-label": `${label}. Toggle ShareShield.`,
+              title: `${label}. Click to toggle.`,
+              onClick: (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onToggle?.();
+              },
+            },
+            React.createElement(ShieldIcon, { React }),
+            React.createElement("span", { className: "ss-shield-button__label" }, shortLabel),
           ),
           React.createElement(
-            "span",
-            { className: "ss-shield-button__label" },
-            preset === "streaming" && active
-              ? "Streaming protected"
-              : active
-                ? "Protected"
-                : "ShareShield",
+            "details",
+            { className: "ss-shield-menu" },
+            React.createElement(
+              "summary",
+              {
+                className: "ss-shield-menu__trigger",
+                "aria-label": "ShareShield quick modes",
+                title: "ShareShield quick modes",
+                onClick: (event) => event.stopPropagation(),
+              },
+              React.createElement("span", { "aria-hidden": true }, "▾"),
+            ),
+            React.createElement(
+              "div",
+              { className: "ss-shield-menu__panel" },
+              React.createElement("strong", null, label),
+              React.createElement("span", null, "Choose a mode and turn it on in one step."),
+              Object.entries(PRESET_LABELS)
+                .filter(([value]) => value !== "custom")
+                .map(([value, name]) =>
+                  React.createElement(
+                    "button",
+                    {
+                      type: "button",
+                      className: preset === value && active ? "ss-quick-mode--selected" : "",
+                      "aria-pressed": preset === value && active,
+                      key: value,
+                      onClick: (event) => runMenuAction(event, () => onSelectPreset?.(value)),
+                    },
+                    name,
+                  ),
+                ),
+              React.createElement(
+                "button",
+                {
+                  type: "button",
+                  className: "ss-quick-mode--panic",
+                  onClick: (event) => runMenuAction(event, onPanic),
+                },
+                "Panic screen",
+              ),
+            ),
           ),
         );
       }
@@ -4046,12 +4395,16 @@
         );
       }
 
-      function StreamingIndicator({ React }) {
+      function StreamingIndicator({ React, reveal = false }) {
         return React.createElement(
           "div",
-          { className: "ss-streaming-indicator", role: "status", "aria-live": "polite" },
+          {
+            className: `ss-streaming-indicator${reveal ? " ss-streaming-indicator--revealed" : ""}`,
+            role: "status",
+            "aria-live": "polite",
+          },
           React.createElement("span", { "aria-hidden": true }, "●"),
-          " Streaming privacy active",
+          reveal ? " Streaming mode paused — content visible" : " Streaming mode on",
         );
       }
 
@@ -4311,6 +4664,60 @@
           React.createElement(
             "section",
             { className: "ss-settings-section" },
+            React.createElement("h3", null, "Quick modes"),
+            React.createElement(
+              "p",
+              { className: "ss-settings-section__note" },
+              "Pick a mode to turn it on immediately. Use Streaming before sharing or recording Discord.",
+            ),
+            React.createElement(
+              "div",
+              { className: "ss-settings__actions" },
+              React.createElement(
+                "button",
+                {
+                  type: "button",
+                  className: "ss-button",
+                  "aria-pressed": active && settings.preset === "screenshot",
+                  onClick: () => plugin.activatePreset("screenshot"),
+                },
+                "Screenshot",
+              ),
+              React.createElement(
+                "button",
+                {
+                  type: "button",
+                  className: "ss-button",
+                  "aria-pressed": active && settings.preset === "full",
+                  onClick: () => plugin.activatePreset("full"),
+                },
+                "Full Privacy",
+              ),
+              React.createElement(
+                "button",
+                {
+                  type: "button",
+                  className: "ss-button ss-button--primary",
+                  "aria-pressed": active && settings.preset === "streaming",
+                  onClick: () => plugin.activatePreset("streaming"),
+                },
+                "Start Streaming mode",
+              ),
+              React.createElement(
+                "button",
+                {
+                  type: "button",
+                  className: panic ? "ss-button ss-button--danger" : "ss-button",
+                  "aria-pressed": panic,
+                  onClick: () => plugin.setPanic(!panic),
+                },
+                panic ? "Exit panic screen" : "Panic screen",
+              ),
+            ),
+          ),
+          React.createElement(
+            "section",
+            { className: "ss-settings-section" },
             React.createElement("h3", null, "Mode"),
             React.createElement(SelectSetting, {
               React,
@@ -4323,7 +4730,7 @@
             React.createElement(SelectSetting, {
               React,
               label: "Shield button position",
-              note: "Header tries Discord's semantic toolbar and falls back to a fixed button.",
+              note: "Header uses the Inbox and Help control group and falls back to a fixed button.",
               value: settings.buttonPosition,
               options: [
                 { value: "header", label: "Header (with fallback)" },
@@ -4352,15 +4759,6 @@
                   onClick: () => plugin.clearProtectionOverrides(),
                 },
                 "Use preset values",
-              ),
-              React.createElement(
-                "button",
-                {
-                  type: "button",
-                  className: panic ? "ss-button ss-button--danger" : "ss-button",
-                  onClick: () => plugin.setPanic(!panic),
-                },
-                panic ? "Exit panic mode" : "Activate panic mode",
               ),
             ),
           ),
@@ -4453,7 +4851,7 @@
 
     /***/ "./src/styles.css"(module) {
       module.exports =
-        ':root {\n  --ss-accent: #5b8cff;\n  --ss-accent-strong: #3f67d8;\n  --ss-danger: #da4a5a;\n  --ss-neutral: #202225;\n  --ss-neutral-raised: #2b2d31;\n  --ss-text: #f2f3f5;\n  --ss-muted: #b5bac1;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  ) {\n  position: relative !important;\n  color: transparent !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )::after {\n  position: absolute !important;\n  inset: 50% auto auto 0 !important;\n  z-index: 2 !important;\n  max-width: 100% !important;\n  overflow: hidden !important;\n  color: var(--text-normal, var(--ss-text)) !important;\n  font: inherit !important;\n  line-height: 1.25 !important;\n  text-overflow: ellipsis !important;\n  white-space: nowrap !important;\n  content: attr(data-ss-alias) !important;\n  transform: translateY(-50%) !important;\n  -webkit-text-fill-color: var(--text-normal, var(--ss-text)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  ) {\n  position: relative !important;\n  isolation: isolate !important;\n  overflow: hidden !important;\n  min-height: 1.2em !important;\n  color: transparent !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  background-image: none !important;\n  border-radius: 4px !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )::after {\n  position: absolute !important;\n  inset: 0 !important;\n  z-index: 3 !important;\n  display: flex !important;\n  align-items: center !important;\n  justify-content: center !important;\n  box-sizing: border-box !important;\n  padding: 2px 8px !important;\n  color: var(--text-muted, var(--ss-muted)) !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  font-size: 11px !important;\n  font-weight: 600 !important;\n  letter-spacing: 0.02em !important;\n  line-height: 1.2 !important;\n  text-align: center !important;\n  content: "Protected" !important;\n  -webkit-text-fill-color: var(--text-muted, var(--ss-muted)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="visual"],\n    [data-ss-surface-servers="visual"],\n    [data-ss-surface-channels="visual"],\n    [data-ss-surface-direct-messages="visual"],\n    [data-ss-surface-messages="visual"],\n    [data-ss-surface-media="visual"],\n    [data-ss-surface-profiles="visual"],\n    [data-ss-surface-account-controls="visual"],\n    [data-ss-surface-notifications="visual"],\n    [data-ss-surface-invites="visual"]\n  ) {\n  visibility: hidden !important;\n  background-image: none !important;\n}\n\n[data-ss-control-host],\n[data-ss-streaming-indicator],\n[data-ss-transition-shield],\n[data-ss-panic-screen] {\n  font-family: var(--font-primary, system-ui, sans-serif);\n}\n\n[data-ss-control-host] {\n  z-index: 10020;\n}\n\n.ss-control-host--header {\n  display: flex;\n  align-items: center;\n  margin-left: 4px;\n}\n\n.ss-control-host--fixed {\n  position: fixed;\n}\n\n.ss-control-host--top-right {\n  top: 18px;\n  right: 18px;\n}\n\n.ss-control-host--top-left {\n  top: 18px;\n  left: 90px;\n}\n\n.ss-control-host--bottom-right {\n  right: 18px;\n  bottom: 18px;\n}\n\n.ss-control-host--bottom-left {\n  bottom: 18px;\n  left: 18px;\n}\n\n.ss-shield-button {\n  display: inline-flex;\n  gap: 7px;\n  align-items: center;\n  min-height: 32px;\n  padding: 6px 10px;\n  color: var(--interactive-normal, var(--ss-muted));\n  background: var(--background-tertiary, var(--ss-neutral));\n  border: 1px solid transparent;\n  border-radius: 8px;\n  box-shadow: 0 2px 8px rgb(0 0 0 / 28%);\n  cursor: pointer;\n}\n\n.ss-shield-button:hover {\n  color: var(--interactive-hover, var(--ss-text));\n  background: var(--background-modifier-hover, #35373c);\n}\n\n.ss-shield-button:focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-shield-button--active {\n  color: #fff;\n  background: var(--ss-accent-strong);\n  border-color: rgb(255 255 255 / 25%);\n}\n\n.ss-shield-button__icon {\n  font-size: 16px;\n  line-height: 1;\n}\n\n.ss-shield-button__label {\n  font-size: 12px;\n  font-weight: 700;\n  white-space: nowrap;\n}\n\n[data-ss-streaming-indicator] {\n  position: fixed;\n  top: 10px;\n  left: 50%;\n  z-index: 10019;\n  transform: translateX(-50%);\n}\n\n.ss-streaming-indicator {\n  padding: 7px 12px;\n  color: #fff;\n  background: #a12d42;\n  border: 1px solid rgb(255 255 255 / 20%);\n  border-radius: 999px;\n  box-shadow: 0 3px 12px rgb(0 0 0 / 35%);\n  font-size: 12px;\n  font-weight: 700;\n}\n\n[data-ss-transition-shield] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483645;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n[data-ss-panic-screen] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483646;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n.ss-panic-screen__content {\n  max-width: 440px;\n  padding: 36px;\n  text-align: center;\n}\n\n.ss-panic-screen__content h1 {\n  margin: 12px 0 8px;\n  font-size: 28px;\n}\n\n.ss-panic-screen__content p {\n  margin: 0 0 20px;\n  color: var(--ss-muted);\n}\n\n.ss-panic-screen__mark {\n  font-size: 44px;\n}\n\n.ss-panic-screen__exit,\n.ss-button {\n  padding: 8px 14px;\n  color: var(--ss-text);\n  background: var(--background-modifier-selected, #404249);\n  border: 0;\n  border-radius: 5px;\n  font-weight: 650;\n  cursor: pointer;\n}\n\n.ss-panic-screen__exit,\n.ss-button--primary {\n  background: var(--ss-accent-strong);\n}\n\n.ss-button--danger {\n  background: var(--ss-danger);\n}\n\n.ss-panic-screen__exit:focus-visible,\n.ss-button:focus-visible,\n.ss-settings :is(input, select):focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-settings {\n  display: grid;\n  gap: 14px;\n  color: var(--header-primary, var(--ss-text));\n}\n\n.ss-settings__hero {\n  display: flex;\n  gap: 16px;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.ss-settings__hero h2,\n.ss-settings__hero p,\n.ss-settings-section h3,\n.ss-settings-section__note {\n  margin: 0;\n}\n\n.ss-settings__hero p,\n.ss-settings-section__note,\n.ss-setting-row__copy span {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n.ss-settings__warning {\n  margin: 0;\n  padding: 10px 12px;\n  color: var(--text-normal, var(--ss-text));\n  background: rgb(218 74 90 / 14%);\n  border-left: 3px solid var(--ss-danger);\n  border-radius: 4px;\n}\n\n.ss-settings-section {\n  padding: 14px;\n  background: var(--background-secondary, var(--ss-neutral-raised));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 8px;\n}\n\n.ss-settings-section h3 {\n  margin-bottom: 8px;\n  font-size: 16px;\n}\n\n.ss-settings-section__note {\n  margin-bottom: 8px;\n  font-size: 12px;\n}\n\n.ss-setting-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 16px;\n  align-items: center;\n  padding: 10px 0;\n  border-bottom: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 7%));\n}\n\n.ss-setting-row:last-child {\n  border-bottom: 0;\n}\n\n.ss-setting-row--disabled {\n  opacity: 0.6;\n}\n\n.ss-setting-row__copy {\n  display: grid;\n  gap: 3px;\n}\n\n.ss-setting-row__copy span {\n  font-size: 12px;\n  line-height: 1.35;\n}\n\n.ss-setting-row input[type="checkbox"] {\n  width: 18px;\n  height: 18px;\n  accent-color: var(--ss-accent);\n}\n\n.ss-setting-row :is(select, input[type="text"]) {\n  box-sizing: border-box;\n  min-width: 180px;\n  max-width: 260px;\n  padding: 7px 9px;\n  color: var(--text-normal, var(--ss-text));\n  background: var(--input-background, var(--ss-neutral));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));\n  border-radius: 4px;\n}\n\n.ss-keybind-input {\n  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;\n}\n\n.ss-settings__actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.ss-coverage {\n  display: grid;\n  gap: 1px;\n  overflow: hidden;\n  margin-top: 10px;\n  background: var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 5px;\n}\n\n.ss-coverage__row {\n  display: grid;\n  grid-template-columns: minmax(130px, 0.8fr) minmax(110px, 0.6fr) minmax(180px, 1.6fr);\n  gap: 10px;\n  align-items: start;\n  padding: 9px 10px;\n  background: var(--background-secondary-alt, var(--ss-neutral));\n  font-size: 12px;\n}\n\n.ss-coverage__status {\n  font-weight: 700;\n}\n\n.ss-coverage__status--protected {\n  color: #45c984;\n}\n\n.ss-coverage__status--partially-protected {\n  color: #f0b232;\n}\n\n.ss-coverage__status--error,\n.ss-coverage__status--unsupported {\n  color: #ed6877;\n}\n\n.ss-coverage__status--disabled,\n.ss-coverage__status--not-present {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n@media (max-width: 620px) {\n  .ss-settings__hero,\n  .ss-setting-row {\n    align-items: stretch;\n    grid-template-columns: 1fr;\n  }\n\n  .ss-settings__hero {\n    display: grid;\n  }\n\n  .ss-setting-row :is(select, input[type="text"]) {\n    width: 100%;\n    max-width: none;\n  }\n\n  .ss-coverage__row {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .ss-shield-button {\n    transition:\n      color 120ms ease,\n      background-color 120ms ease,\n      transform 120ms ease;\n  }\n\n  .ss-shield-button:active {\n    transform: scale(0.97);\n  }\n}\n';
+        ':root {\n  --ss-accent: #5b8cff;\n  --ss-accent-strong: #3f67d8;\n  --ss-danger: #da4a5a;\n  --ss-neutral: #202225;\n  --ss-neutral-raised: #2b2d31;\n  --ss-text: #f2f3f5;\n  --ss-muted: #b5bac1;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  ) {\n  position: relative !important;\n  color: transparent !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="alias"],\n    [data-ss-surface-servers="alias"],\n    [data-ss-surface-channels="alias"],\n    [data-ss-surface-direct-messages="alias"]\n  )::after {\n  position: absolute !important;\n  inset: 50% auto auto 0 !important;\n  z-index: 2 !important;\n  max-width: 100% !important;\n  overflow: hidden !important;\n  color: var(--text-normal, var(--ss-text)) !important;\n  font: inherit !important;\n  line-height: 1.25 !important;\n  text-overflow: ellipsis !important;\n  white-space: nowrap !important;\n  content: attr(data-ss-alias) !important;\n  transform: translateY(-50%) !important;\n  -webkit-text-fill-color: var(--text-normal, var(--ss-text)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  ) {\n  position: relative !important;\n  isolation: isolate !important;\n  overflow: hidden !important;\n  min-height: 1.2em !important;\n  color: transparent !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  background-image: none !important;\n  border-radius: 4px !important;\n  text-shadow: none !important;\n  -webkit-text-fill-color: transparent !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )\n  > * {\n  visibility: hidden !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="conceal"],\n    [data-ss-surface-servers="conceal"],\n    [data-ss-surface-channels="conceal"],\n    [data-ss-surface-direct-messages="conceal"],\n    [data-ss-surface-messages="conceal"],\n    [data-ss-surface-media="conceal"],\n    [data-ss-surface-profiles="conceal"],\n    [data-ss-surface-account-controls="conceal"],\n    [data-ss-surface-notifications="conceal"],\n    [data-ss-surface-invites="conceal"]\n  )::after {\n  position: absolute !important;\n  inset: 0 !important;\n  z-index: 3 !important;\n  display: flex !important;\n  align-items: center !important;\n  justify-content: center !important;\n  box-sizing: border-box !important;\n  padding: 2px 8px !important;\n  color: var(--text-muted, var(--ss-muted)) !important;\n  background: var(--background-primary, var(--ss-neutral-raised)) !important;\n  font-size: 11px !important;\n  font-weight: 600 !important;\n  letter-spacing: 0.02em !important;\n  line-height: 1.2 !important;\n  text-align: center !important;\n  content: "Hidden" !important;\n  -webkit-text-fill-color: var(--text-muted, var(--ss-muted)) !important;\n}\n\nhtml.ss-active:not(.ss-reveal)\n  :where(\n    [data-ss-surface-identities="visual"],\n    [data-ss-surface-servers="visual"],\n    [data-ss-surface-channels="visual"],\n    [data-ss-surface-direct-messages="visual"],\n    [data-ss-surface-messages="visual"],\n    [data-ss-surface-media="visual"],\n    [data-ss-surface-profiles="visual"],\n    [data-ss-surface-account-controls="visual"],\n    [data-ss-surface-notifications="visual"],\n    [data-ss-surface-invites="visual"]\n  ) {\n  visibility: hidden !important;\n  background-image: none !important;\n}\n\n[data-ss-control-host],\n[data-ss-streaming-indicator],\n[data-ss-transition-shield],\n[data-ss-panic-screen] {\n  font-family: var(--font-primary, system-ui, sans-serif);\n}\n\n[data-ss-control-host] {\n  z-index: 10020;\n}\n\n.ss-control-host--header {\n  position: relative;\n  display: flex;\n  align-items: center;\n  align-self: stretch;\n  margin: 0 2px;\n  -webkit-app-region: no-drag;\n}\n\n.ss-control-host--fixed {\n  position: fixed;\n}\n\n.ss-control-host--top-right {\n  top: 18px;\n  right: 18px;\n}\n\n.ss-control-host--top-left {\n  top: 18px;\n  left: 90px;\n}\n\n.ss-control-host--bottom-right {\n  right: 18px;\n  bottom: 18px;\n}\n\n.ss-control-host--bottom-left {\n  bottom: 18px;\n  left: 18px;\n}\n\n.ss-shield-control {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  color: var(--interactive-normal, var(--ss-muted));\n}\n\n.ss-shield-button,\n.ss-shield-menu__trigger {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-height: 32px;\n  color: var(--interactive-normal, var(--ss-muted));\n  background: var(--background-tertiary, var(--ss-neutral));\n  border: 1px solid transparent;\n  cursor: pointer;\n  -webkit-app-region: no-drag;\n}\n\n.ss-shield-button {\n  gap: 7px;\n  padding: 6px 10px;\n  border-radius: 8px 0 0 8px;\n  box-shadow: 0 2px 8px rgb(0 0 0 / 28%);\n}\n\n.ss-shield-menu__trigger {\n  box-sizing: border-box;\n  width: 24px;\n  padding: 0;\n  border-left-color: rgb(255 255 255 / 10%);\n  border-radius: 0 8px 8px 0;\n  box-shadow: 2px 2px 8px rgb(0 0 0 / 20%);\n  list-style: none;\n}\n\n.ss-shield-menu__trigger::-webkit-details-marker {\n  display: none;\n}\n\n.ss-shield-button:hover,\n.ss-shield-menu__trigger:hover,\n.ss-shield-menu[open] > .ss-shield-menu__trigger {\n  color: var(--interactive-hover, var(--ss-text));\n  background: var(--background-modifier-hover, #35373c);\n}\n\n.ss-shield-button:focus-visible,\n.ss-shield-menu__trigger:focus-visible,\n.ss-shield-menu__panel button:focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-shield-button--active {\n  color: #fff;\n  background: var(--ss-accent-strong);\n  border-color: rgb(255 255 255 / 25%);\n}\n\n.ss-shield-button--revealed {\n  color: #fff;\n  background: #a66316;\n}\n\n.ss-shield-button__icon {\n  flex: 0 0 auto;\n}\n\n.ss-shield-button__label {\n  font-size: 12px;\n  font-weight: 700;\n  white-space: nowrap;\n}\n\n.ss-shield-menu {\n  display: flex;\n}\n\n.ss-shield-menu__panel {\n  position: absolute;\n  top: calc(100% + 8px);\n  right: 0;\n  z-index: 10021;\n  display: grid;\n  box-sizing: border-box;\n  width: 230px;\n  padding: 10px;\n  color: var(--text-normal, var(--ss-text));\n  background: var(--background-floating, var(--ss-neutral-raised));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));\n  border-radius: 8px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 38%);\n}\n\n.ss-control-host--bottom-left .ss-shield-menu__panel,\n.ss-control-host--bottom-right .ss-shield-menu__panel {\n  top: auto;\n  bottom: calc(100% + 8px);\n}\n\n.ss-control-host--top-left .ss-shield-menu__panel,\n.ss-control-host--bottom-left .ss-shield-menu__panel {\n  right: auto;\n  left: 0;\n}\n\n.ss-shield-menu__panel > span {\n  margin: 3px 0 8px;\n  color: var(--text-muted, var(--ss-muted));\n  font-size: 11px;\n  line-height: 1.35;\n}\n\n.ss-shield-menu__panel button {\n  padding: 7px 8px;\n  color: inherit;\n  background: transparent;\n  border: 0;\n  border-radius: 4px;\n  text-align: left;\n  cursor: pointer;\n}\n\n.ss-shield-menu__panel button:hover,\n.ss-shield-menu__panel .ss-quick-mode--selected {\n  background: var(--background-modifier-hover, #35373c);\n}\n\n.ss-shield-menu__panel .ss-quick-mode--selected {\n  color: #fff;\n  box-shadow: inset 3px 0 var(--ss-accent);\n}\n\n.ss-shield-menu__panel .ss-quick-mode--panic {\n  margin-top: 4px;\n  color: #fff;\n  background: rgb(218 74 90 / 72%);\n}\n\n.ss-control-host--header .ss-shield-button,\n.ss-control-host--header .ss-shield-menu__trigger {\n  min-height: 28px;\n  background: transparent;\n  box-shadow: none;\n}\n\n.ss-control-host--header .ss-shield-button {\n  width: 30px;\n  padding: 5px;\n}\n\n.ss-control-host--header .ss-shield-button__label {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  overflow: hidden;\n  clip-path: inset(50%);\n  white-space: nowrap;\n}\n\n.ss-control-host--header .ss-shield-menu__trigger {\n  width: 24px;\n}\n\n.ss-control-host--header .ss-shield-button--active {\n  background: var(--ss-accent-strong);\n}\n\n.ss-control-host--header .ss-shield-button--revealed {\n  background: #a66316;\n}\n\n[data-ss-streaming-indicator] {\n  position: fixed;\n  top: 10px;\n  left: 50%;\n  z-index: 10019;\n  transform: translateX(-50%);\n}\n\n.ss-streaming-indicator {\n  padding: 7px 12px;\n  color: #fff;\n  background: #a12d42;\n  border: 1px solid rgb(255 255 255 / 20%);\n  border-radius: 999px;\n  box-shadow: 0 3px 12px rgb(0 0 0 / 35%);\n  font-size: 12px;\n  font-weight: 700;\n}\n\n.ss-streaming-indicator--revealed {\n  background: #a66316;\n}\n\n[data-ss-transition-shield] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483645;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n[data-ss-panic-screen] {\n  position: fixed;\n  inset: 0;\n  z-index: 2147483646;\n  display: grid;\n  place-items: center;\n  color: var(--ss-text);\n  background: var(--ss-neutral);\n  pointer-events: all;\n}\n\n.ss-panic-screen__content {\n  max-width: 440px;\n  padding: 36px;\n  text-align: center;\n}\n\n.ss-panic-screen__content h1 {\n  margin: 12px 0 8px;\n  font-size: 28px;\n}\n\n.ss-panic-screen__content p {\n  margin: 0 0 20px;\n  color: var(--ss-muted);\n}\n\n.ss-panic-screen__mark {\n  font-size: 44px;\n}\n\n.ss-panic-screen__exit,\n.ss-button {\n  padding: 8px 14px;\n  color: var(--ss-text);\n  background: var(--background-modifier-selected, #404249);\n  border: 0;\n  border-radius: 5px;\n  font-weight: 650;\n  cursor: pointer;\n}\n\n.ss-panic-screen__exit,\n.ss-button--primary {\n  background: var(--ss-accent-strong);\n}\n\n.ss-button--danger {\n  background: var(--ss-danger);\n}\n\n.ss-panic-screen__exit:focus-visible,\n.ss-button:focus-visible,\n.ss-settings :is(input, select):focus-visible {\n  outline: 2px solid var(--ss-accent);\n  outline-offset: 2px;\n}\n\n.ss-settings {\n  display: grid;\n  gap: 14px;\n  color: var(--header-primary, var(--ss-text));\n}\n\n.ss-settings__hero {\n  display: flex;\n  gap: 16px;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.ss-settings__hero h2,\n.ss-settings__hero p,\n.ss-settings-section h3,\n.ss-settings-section__note {\n  margin: 0;\n}\n\n.ss-settings__hero p,\n.ss-settings-section__note,\n.ss-setting-row__copy span {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n.ss-settings__warning {\n  margin: 0;\n  padding: 10px 12px;\n  color: var(--text-normal, var(--ss-text));\n  background: rgb(218 74 90 / 14%);\n  border-left: 3px solid var(--ss-danger);\n  border-radius: 4px;\n}\n\n.ss-settings-section {\n  padding: 14px;\n  background: var(--background-secondary, var(--ss-neutral-raised));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 8px;\n}\n\n.ss-settings-section h3 {\n  margin-bottom: 8px;\n  font-size: 16px;\n}\n\n.ss-settings-section__note {\n  margin-bottom: 8px;\n  font-size: 12px;\n}\n\n.ss-setting-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 16px;\n  align-items: center;\n  padding: 10px 0;\n  border-bottom: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 7%));\n}\n\n.ss-setting-row:last-child {\n  border-bottom: 0;\n}\n\n.ss-setting-row--disabled {\n  opacity: 0.6;\n}\n\n.ss-setting-row__copy {\n  display: grid;\n  gap: 3px;\n}\n\n.ss-setting-row__copy span {\n  font-size: 12px;\n  line-height: 1.35;\n}\n\n.ss-setting-row input[type="checkbox"] {\n  width: 18px;\n  height: 18px;\n  accent-color: var(--ss-accent);\n}\n\n.ss-setting-row :is(select, input[type="text"]) {\n  box-sizing: border-box;\n  min-width: 180px;\n  max-width: 260px;\n  padding: 7px 9px;\n  color: var(--text-normal, var(--ss-text));\n  background: var(--input-background, var(--ss-neutral));\n  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));\n  border-radius: 4px;\n}\n\n.ss-keybind-input {\n  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;\n}\n\n.ss-settings__actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.ss-coverage {\n  display: grid;\n  gap: 1px;\n  overflow: hidden;\n  margin-top: 10px;\n  background: var(--background-modifier-accent, rgb(255 255 255 / 8%));\n  border-radius: 5px;\n}\n\n.ss-coverage__row {\n  display: grid;\n  grid-template-columns: minmax(130px, 0.8fr) minmax(110px, 0.6fr) minmax(180px, 1.6fr);\n  gap: 10px;\n  align-items: start;\n  padding: 9px 10px;\n  background: var(--background-secondary-alt, var(--ss-neutral));\n  font-size: 12px;\n}\n\n.ss-coverage__status {\n  font-weight: 700;\n}\n\n.ss-coverage__status--protected {\n  color: #45c984;\n}\n\n.ss-coverage__status--partially-protected {\n  color: #f0b232;\n}\n\n.ss-coverage__status--error,\n.ss-coverage__status--unsupported {\n  color: #ed6877;\n}\n\n.ss-coverage__status--disabled,\n.ss-coverage__status--not-present {\n  color: var(--text-muted, var(--ss-muted));\n}\n\n@media (max-width: 620px) {\n  .ss-settings__hero,\n  .ss-setting-row {\n    align-items: stretch;\n    grid-template-columns: 1fr;\n  }\n\n  .ss-settings__hero {\n    display: grid;\n  }\n\n  .ss-setting-row :is(select, input[type="text"]) {\n    width: 100%;\n    max-width: none;\n  }\n\n  .ss-coverage__row {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .ss-shield-button {\n    transition:\n      color 120ms ease,\n      background-color 120ms ease,\n      transform 120ms ease;\n  }\n\n  .ss-shield-button:active {\n    transform: scale(0.97);\n  }\n}\n';
 
       /***/
     },
@@ -4551,6 +4949,15 @@
   const PLUGIN_NAME = "ShareShield";
   const SETTINGS_KEY = "settings";
   const STYLE_ID = "runtime";
+  const INBOX_CONTROL_SELECTOR = 'button[aria-label="Inbox"], [role="button"][aria-label="Inbox"]';
+  const HELP_LINK_SELECTOR =
+    'a[href^="https://support.discord.com"], a[href^="http://support.discord.com"]';
+  const HELP_CONTROL_SELECTOR = 'button[aria-label="Help"], [role="button"][aria-label="Help"]';
+  const WINDOW_CONTROL_SELECTOR = [
+    '[role="button"][aria-label="Minimize"]',
+    '[role="button"][aria-label="Maximize"]',
+    '[role="button"][aria-label="Close"]',
+  ].join(", ");
   const ROOT_STATE_CLASSES = Object.freeze([
     "ss-active",
     "ss-preset-screenshot",
@@ -4609,6 +5016,117 @@
     Object.freeze(config.hotkeys);
     Object.freeze(config.experimental);
     return Object.freeze(config);
+  }
+
+  function nearestSharedContainer(first, second, documentRef) {
+    let candidate = first;
+    while (
+      candidate &&
+      candidate !== documentRef.body &&
+      candidate !== documentRef.documentElement
+    ) {
+      if (candidate.contains?.(second)) return candidate;
+      candidate = candidate.parentElement;
+    }
+    return null;
+  }
+
+  function directChildContaining(container, element) {
+    let candidate = element;
+    while (candidate?.parentElement && candidate.parentElement !== container) {
+      candidate = candidate.parentElement;
+    }
+    return candidate?.parentElement === container ? candidate : null;
+  }
+
+  function isHiddenTitlebarElement(element) {
+    if (element.closest?.('[aria-hidden="true"], [hidden], [inert]')) return true;
+    let current = element;
+    while (current) {
+      if (current.style?.display === "none" || current.style?.visibility === "hidden") return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+
+  function ancestorDistance(element, ancestor) {
+    let distance = 0;
+    let current = element;
+    while (current && current !== ancestor) {
+      current = current.parentElement;
+      distance += 1;
+    }
+    return current === ancestor ? distance : Number.MAX_SAFE_INTEGER;
+  }
+
+  function elementDepth(element, documentRef) {
+    return ancestorDistance(element, documentRef.body);
+  }
+
+  function isSemanticHelpLink(link) {
+    return Boolean(
+      link &&
+      (link.matches?.(HELP_CONTROL_SELECTOR) || link.querySelector?.(HELP_CONTROL_SELECTOR)),
+    );
+  }
+
+  function findTitlebarMountInScope(scope, documentRef) {
+    const inboxes = [...scope.querySelectorAll(INBOX_CONTROL_SELECTOR)];
+    const helpLinks = [...scope.querySelectorAll(HELP_LINK_SELECTOR)].filter(isSemanticHelpLink);
+    const helpControls = [...scope.querySelectorAll(HELP_CONTROL_SELECTOR)];
+    const candidates = [];
+    const following = documentRef.defaultView?.Node?.DOCUMENT_POSITION_FOLLOWING ?? 4;
+
+    for (const inbox of inboxes) {
+      for (const help of [...helpLinks, ...helpControls]) {
+        if (isHiddenTitlebarElement(inbox) || isHiddenTitlebarElement(help)) continue;
+        if (inbox.closest("[data-ss-owned]") || help.closest("[data-ss-owned]")) continue;
+        const target = nearestSharedContainer(inbox, help, documentRef);
+        if (!target) continue;
+        const before = directChildContaining(target, help);
+        const inboxChild = directChildContaining(target, inbox);
+        if (!before || !inboxChild || before === inboxChild) continue;
+        if (!(inboxChild.compareDocumentPosition(before) & following)) continue;
+        const hasWindowControls = Boolean(target.querySelector(WINDOW_CONTROL_SELECTOR));
+        const supportLink = help.matches(HELP_LINK_SELECTOR)
+          ? help
+          : help.closest(HELP_LINK_SELECTOR);
+        if (!hasWindowControls && !isSemanticHelpLink(supportLink)) {
+          continue;
+        }
+        candidates.push({
+          before,
+          depth: elementDepth(target, documentRef),
+          distance: ancestorDistance(inbox, target) + ancestorDistance(help, target),
+          hasWindowControls,
+          inboxChild,
+          target,
+        });
+      }
+    }
+
+    candidates.sort(
+      (left, right) =>
+        Number(right.hasWindowControls) - Number(left.hasWindowControls) ||
+        left.distance - right.distance ||
+        right.depth - left.depth,
+    );
+    if (candidates.length === 0) return null;
+    const { before, inboxChild, target } = candidates[0];
+    return { before, inboxChild, target };
+  }
+
+  function findTitlebarMount(documentRef) {
+    return findTitlebarMountInScope(documentRef, documentRef);
+  }
+
+  function isCurrentTitlebarHost(host, documentRef) {
+    const parent = host?.parentElement;
+    if (!parent || parent === documentRef.body) return false;
+    const mount = findTitlebarMountInScope(parent, documentRef);
+    if (!mount || mount.target !== parent || host.nextElementSibling !== mount.before) return false;
+    const following = documentRef.defaultView?.Node?.DOCUMENT_POSITION_FOLLOWING ?? 4;
+    return Boolean(mount.inboxChild.compareDocumentPosition(host) & following);
   }
 
   class ShareShield {
@@ -4739,6 +5257,12 @@
       );
     }
 
+    onSwitch() {
+      if (!this._running) return;
+      this._syncRootClasses();
+      this._ensureControlMount();
+    }
+
     subscribe(listener) {
       if (typeof listener !== "function") return () => {};
       this._listeners.add(listener);
@@ -4769,7 +5293,7 @@
       }
       this._applyState({ refreshMasks: true, useTransition: next });
       this._showToast(
-        next ? "ShareShield protection enabled." : "ShareShield protection disabled.",
+        next ? "ShareShield is on." : "ShareShield is off.",
         next ? "success" : "info",
       );
     }
@@ -4811,6 +5335,40 @@
 
       next.preset = preset;
       this._commitSettings(next, { refreshMasks: true });
+    }
+
+    activatePreset(preset) {
+      if (
+        !_core_settings_js__WEBPACK_IMPORTED_MODULE_1__ /* .PRESET_ORDER */.v$
+          .includes(preset) ||
+        !this._running
+      )
+        return;
+      const previousPreset = this._settings.preset;
+      const next = copyConfig(this._settings);
+      if (preset === "custom" && previousPreset !== "custom") {
+        next.customOverrides = {
+          ...(0, _core_settings_js__WEBPACK_IMPORTED_MODULE_1__ /* .resolveProtection */.yU)(
+            this._settings,
+          ),
+        };
+      } else if (preset !== "custom") {
+        next.customOverrides = {};
+      }
+      next.preset = preset;
+
+      const wasActive = this._active;
+      this._settings = (0,
+      _core_settings_js__WEBPACK_IMPORTED_MODULE_1__ /* .normalizeSettings */.P$)(next);
+      this._settings.experimental.screenShareDetection = false;
+      this._saveSettings();
+      this._active = true;
+      this._reveal = false;
+      this._hotkeys?.reset();
+      this._applyState({ refreshMasks: true, useTransition: !wasActive });
+
+      const label = preset === "full" ? "Full Privacy" : preset[0].toUpperCase() + preset.slice(1);
+      this._showToast(`${label} mode is on.`, "success");
     }
 
     setProtectionOverride(key, value) {
@@ -5026,6 +5584,7 @@
         },
         onAfterBatch: () => {
           if (!this._running) return;
+          this._syncRootClasses();
           this._ensureControlMount();
           if (this._panic) this._applyPanicInert();
         },
@@ -5054,12 +5613,7 @@
       if (!this._running) return;
       if (useTransition && this._active && !this._panic) this._showTransitionShield();
 
-      this._clearRootClasses();
-      const root = document.documentElement;
-      root.classList.add(`ss-preset-${this._settings.preset}`);
-      if (this._active) root.classList.add("ss-active");
-      if (this._reveal && this._active && !this._panic) root.classList.add("ss-reveal");
-      if (this._panic) root.classList.add("ss-panic");
+      this._syncRootClasses();
 
       if (refreshMasks) {
         this._masking?.refresh();
@@ -5075,14 +5629,28 @@
     _ensureControlMount() {
       if (!this._running || !document.body) return;
       const position = this._settings.buttonPosition;
-      const headerToolbar =
-        position === "header"
-          ? [...document.querySelectorAll("header [role='toolbar']")].find(
-              (element) => element.isConnected && !element.closest("[data-ss-owned]"),
-            )
-          : null;
-      const target = headerToolbar ?? document.body;
-      const resolvedPosition = headerToolbar
+      const fixedPosition = position === "header" ? "top-right" : position;
+      const fixedClass = `ss-control-host--fixed ss-control-host--${fixedPosition}`;
+      if (this._controlHost?.isConnected) {
+        if (
+          position === "header" &&
+          this._controlHost.className === "ss-control-host--header" &&
+          isCurrentTitlebarHost(this._controlHost, document)
+        ) {
+          return;
+        }
+        if (
+          position !== "header" &&
+          this._controlHost.parentElement === document.body &&
+          this._controlHost.className === fixedClass
+        ) {
+          return;
+        }
+      }
+
+      const titlebarMount = position === "header" ? findTitlebarMount(document) : null;
+      const target = titlebarMount?.target ?? document.body;
+      const resolvedPosition = titlebarMount
         ? "header"
         : position === "header"
           ? "top-right"
@@ -5097,6 +5665,13 @@
         this._controlHost.parentElement === target &&
         this._controlHost.className === desiredClass
       ) {
+        if (
+          resolvedPosition === "header" &&
+          titlebarMount?.before?.parentElement === target &&
+          this._controlHost.nextElementSibling !== titlebarMount.before
+        ) {
+          target.insertBefore(this._controlHost, titlebarMount.before);
+        }
         return;
       }
 
@@ -5105,7 +5680,11 @@
       host.setAttribute("data-ss-control-host", "");
       host.setAttribute("data-ss-owned", "control");
       host.className = desiredClass;
-      target.append(host);
+      if (titlebarMount?.before?.parentElement === target) {
+        target.insertBefore(host, titlebarMount.before);
+      } else {
+        target.append(host);
+      }
       this._controlHost = host;
       this._controlRoot = this._getReactDOM().createRoot(host);
       this._renderControl();
@@ -5120,8 +5699,12 @@
           {
             React,
             active: this._active,
+            hasProtection: Object.values(this._getConfiguredFlags()).some(Boolean),
             preset: this._settings.preset,
             panic: this._panic,
+            reveal: this._reveal,
+            onPanic: () => this.setPanic(true),
+            onSelectPreset: (preset) => this.activatePreset(preset),
             onToggle: () => this.setActive(!this._active),
           },
         ),
@@ -5149,19 +5732,19 @@
         this._disposeStreamingIndicator();
         return;
       }
-      if (this._streamingHost?.isConnected) return;
-
-      const host = this._api.DOM.createElement("div");
-      host.setAttribute("data-ss-streaming-indicator", "");
-      host.setAttribute("data-ss-owned", "streaming-indicator");
-      document.body.append(host);
-      this._streamingHost = host;
-      this._streamingRoot = this._getReactDOM().createRoot(host);
+      if (!this._streamingHost?.isConnected) {
+        const host = this._api.DOM.createElement("div");
+        host.setAttribute("data-ss-streaming-indicator", "");
+        host.setAttribute("data-ss-owned", "streaming-indicator");
+        document.body.append(host);
+        this._streamingHost = host;
+        this._streamingRoot = this._getReactDOM().createRoot(host);
+      }
       const React = this._getReact();
       this._streamingRoot.render(
         React.createElement(
           _ui_components_js__WEBPACK_IMPORTED_MODULE_5__ /* .StreamingIndicator */.MF,
-          { React },
+          { React, reveal: this._reveal },
         ),
       );
     }
@@ -5381,6 +5964,17 @@
 
     _clearRootClasses() {
       document.documentElement?.classList.remove(...ROOT_STATE_CLASSES);
+    }
+
+    _syncRootClasses() {
+      const root = document.documentElement;
+      if (!root) return;
+      for (const preset of _core_settings_js__WEBPACK_IMPORTED_MODULE_1__ /* .PRESET_ORDER */.v$) {
+        root.classList.toggle(`ss-preset-${preset}`, preset === this._settings.preset);
+      }
+      root.classList.toggle("ss-active", this._active);
+      root.classList.toggle("ss-reveal", this._reveal && this._active && !this._panic);
+      root.classList.toggle("ss-panic", this._panic);
     }
 
     _removeStalePluginUi() {

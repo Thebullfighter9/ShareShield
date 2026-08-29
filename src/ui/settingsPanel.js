@@ -224,6 +224,60 @@ export function SettingsPanel({ React, plugin }) {
     React.createElement(
       "section",
       { className: "ss-settings-section" },
+      React.createElement("h3", null, "Quick modes"),
+      React.createElement(
+        "p",
+        { className: "ss-settings-section__note" },
+        "Pick a mode to turn it on immediately. Use Streaming before sharing or recording Discord.",
+      ),
+      React.createElement(
+        "div",
+        { className: "ss-settings__actions" },
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            className: "ss-button",
+            "aria-pressed": active && settings.preset === "screenshot",
+            onClick: () => plugin.activatePreset("screenshot"),
+          },
+          "Screenshot",
+        ),
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            className: "ss-button",
+            "aria-pressed": active && settings.preset === "full",
+            onClick: () => plugin.activatePreset("full"),
+          },
+          "Full Privacy",
+        ),
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            className: "ss-button ss-button--primary",
+            "aria-pressed": active && settings.preset === "streaming",
+            onClick: () => plugin.activatePreset("streaming"),
+          },
+          "Start Streaming mode",
+        ),
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            className: panic ? "ss-button ss-button--danger" : "ss-button",
+            "aria-pressed": panic,
+            onClick: () => plugin.setPanic(!panic),
+          },
+          panic ? "Exit panic screen" : "Panic screen",
+        ),
+      ),
+    ),
+    React.createElement(
+      "section",
+      { className: "ss-settings-section" },
       React.createElement("h3", null, "Mode"),
       React.createElement(SelectSetting, {
         React,
@@ -236,7 +290,7 @@ export function SettingsPanel({ React, plugin }) {
       React.createElement(SelectSetting, {
         React,
         label: "Shield button position",
-        note: "Header tries Discord's semantic toolbar and falls back to a fixed button.",
+        note: "Header uses the Inbox and Help control group and falls back to a fixed button.",
         value: settings.buttonPosition,
         options: [
           { value: "header", label: "Header (with fallback)" },
@@ -265,15 +319,6 @@ export function SettingsPanel({ React, plugin }) {
             onClick: () => plugin.clearProtectionOverrides(),
           },
           "Use preset values",
-        ),
-        React.createElement(
-          "button",
-          {
-            type: "button",
-            className: panic ? "ss-button ss-button--danger" : "ss-button",
-            onClick: () => plugin.setPanic(!panic),
-          },
-          panic ? "Exit panic mode" : "Activate panic mode",
         ),
       ),
     ),

@@ -221,6 +221,289 @@ test("mutation roots are RAF-batched and bounded overflow coalesces to the scope
   engine.stop();
 });
 
+test("an oversized child-list record processes its local parent without quadratic coalescing", async () => {
+  const frames = createFrameHarness();
+  const processedRoots = [];
+  const list = document.createElement("section");
+  document.body.append(list);
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      processedRoots.push([...roots]);
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    maxPendingNodes: 32,
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  const containsSpy = vi.spyOn(Element.prototype, "contains");
+  containsSpy.mockClear();
+  const messages = Array.from({ length: 80 }, () => {
+    const element = document.createElement("div");
+    element.className = "message";
+    return element;
+  });
+  list.append(...messages);
+  await deliverMutationRecords();
+
+  expect(frames.size).toBe(1);
+  expect(containsSpy.mock.calls.length).toBeLessThan(20);
+  frames.flush();
+  expect(processedRoots.at(-1)).toEqual([list]);
+  expect(messages.every((message) => message.getAttribute(handler.attribute) === "conceal")).toBe(
+    true,
+  );
+  engine.stop();
+});
+
+test("many child-list records for one parent are compacted before containment checks", async () => {
+  const frames = createFrameHarness();
+  const processedRoots = [];
+  const list = document.createElement("section");
+  document.body.append(list);
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      processedRoots.push([...roots]);
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    maxPendingNodes: 32,
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  const containsSpy = vi.spyOn(Element.prototype, "contains");
+  containsSpy.mockClear();
+  const messages = Array.from({ length: 80 }, () => {
+    const element = document.createElement("div");
+    element.className = "message";
+    list.append(element);
+    return element;
+  });
+  await deliverMutationRecords();
+
+  expect(frames.size).toBe(1);
+  expect(containsSpy.mock.calls.length).toBeLessThan(20);
+  frames.flush();
+  expect(processedRoots.at(-1)).toEqual([list]);
+  expect(messages.every((message) => message.getAttribute(handler.attribute) === "conceal")).toBe(
+    true,
+  );
+  engine.stop();
+});
+
+test("a multi-parent DOM burst compacts by parent before containment checks", async () => {
+  const frames = createFrameHarness();
+  const processedRoots = [];
+  const lists = Array.from({ length: 4 }, () => document.createElement("section"));
+  document.body.append(...lists);
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      processedRoots.push([...roots]);
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    maxPendingNodes: 32,
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  const containsSpy = vi.spyOn(Element.prototype, "contains");
+  containsSpy.mockClear();
+  const messages = [];
+  for (const list of lists) {
+    for (let index = 0; index < 20; index += 1) {
+      const element = document.createElement("div");
+      element.className = "message";
+      list.append(element);
+      messages.push(element);
+    }
+  }
+  await deliverMutationRecords();
+
+  expect(frames.size).toBe(1);
+  expect(containsSpy.mock.calls.length).toBeLessThan(30);
+  frames.flush();
+  expect(new Set(processedRoots.at(-1))).toEqual(new Set(lists));
+  expect(messages.every((message) => message.getAttribute(handler.attribute) === "conceal")).toBe(
+    true,
+  );
+  engine.stop();
+});
+
+test("an addition-only batch does not revalidate every retained mark", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const messages = Array.from({ length: 200 }, () => {
+    const element = document.createElement("div");
+    element.className = "message";
+    return element;
+  });
+  document.body.append(...messages);
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  const containsSpy = vi.spyOn(Element.prototype, "contains");
+  containsSpy.mockClear();
+  document.body.append(document.createElement("div"));
+  await deliverMutationRecords();
+  frames.flush();
+
+  expect(containsSpy.mock.calls.length).toBeLessThan(20);
+  expect(reportById(engine).get("messages").exactMatches).toBe(200);
+  engine.stop();
+});
+
+test("a stripped mask attribute is repaired without leaving stale coverage", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const message = document.createElement("div");
+  message.className = "message";
+  document.body.append(message);
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+  expect(message.getAttribute(handler.attribute)).toBe("conceal");
+
+  message.removeAttribute(handler.attribute);
+  document.body.append(document.createElement("div"));
+  await deliverMutationRecords();
+  frames.flush();
+
+  expect(message.getAttribute(handler.attribute)).toBe("conceal");
+  expect(reportById(engine).get("messages").exactMatches).toBe(1);
+  engine.stop();
+});
+
+test("a mixed addition and removal batch marks new content and prunes detached evidence", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const removed = document.createElement("div");
+  removed.className = "message";
+  document.body.append(removed);
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  const added = document.createElement("div");
+  added.className = "message";
+  removed.remove();
+  document.body.append(added);
+  await deliverMutationRecords();
+  frames.flush();
+
+  expect(removed.hasAttribute(handler.attribute)).toBe(false);
+  expect(added.getAttribute(handler.attribute)).toBe("conceal");
+  expect(reportById(engine).get("messages").exactMatches).toBe(1);
+  engine.stop();
+});
+
+test("removing unrelated text does not scan all retained evidence", async () => {
+  const frames = createFrameHarness();
+  const handler = createHandler({
+    id: "messages",
+    process(roots, context) {
+      for (const element of collectFromRoots(roots, ".message")) {
+        context.mark(element, "conceal", "exact");
+      }
+    },
+  });
+  const messages = Array.from({ length: 200 }, () => {
+    const element = document.createElement("div");
+    element.className = "message";
+    return element;
+  });
+  const text = document.createTextNode("temporary");
+  document.body.append(...messages, text);
+  const engine = createMaskingEngine({
+    document,
+    window,
+    handlers: [handler],
+    requestAnimationFrame: (callback) => frames.request(callback),
+    cancelAnimationFrame: (id) => frames.cancel(id),
+    getProtectionFlags: () => ({ messages: true }),
+  });
+  engine.start();
+
+  const containsSpy = vi.spyOn(Element.prototype, "contains");
+  containsSpy.mockClear();
+  text.remove();
+  await deliverMutationRecords();
+
+  expect(frames.size).toBe(0);
+  expect(containsSpy.mock.calls).toHaveLength(0);
+  expect(reportById(engine).get("messages").exactMatches).toBe(200);
+  engine.stop();
+});
+
 test("a relevant semantic attribute transition is remasked in the next frame", async () => {
   const frames = createFrameHarness();
   const handler = createHandler({

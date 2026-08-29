@@ -124,7 +124,7 @@ html.ss-active:not(.ss-reveal)
   letter-spacing: 0.02em !important;
   line-height: 1.2 !important;
   text-align: center !important;
-  content: "Protected" !important;
+  content: "Hidden" !important;
   -webkit-text-fill-color: var(--text-muted, var(--ss-muted)) !important;
 }
 
@@ -157,9 +157,12 @@ html.ss-active:not(.ss-reveal)
 }
 
 .ss-control-host--header {
+  position: relative;
   display: flex;
   align-items: center;
-  margin-left: 4px;
+  align-self: stretch;
+  margin: 0 2px;
+  -webkit-app-region: no-drag;
 }
 
 .ss-control-host--fixed {
@@ -186,26 +189,57 @@ html.ss-active:not(.ss-reveal)
   left: 18px;
 }
 
-.ss-shield-button {
+.ss-shield-control {
+  position: relative;
   display: inline-flex;
-  gap: 7px;
   align-items: center;
+  color: var(--interactive-normal, var(--ss-muted));
+}
+
+.ss-shield-button,
+.ss-shield-menu__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 32px;
-  padding: 6px 10px;
   color: var(--interactive-normal, var(--ss-muted));
   background: var(--background-tertiary, var(--ss-neutral));
   border: 1px solid transparent;
-  border-radius: 8px;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 28%);
   cursor: pointer;
+  -webkit-app-region: no-drag;
 }
 
-.ss-shield-button:hover {
+.ss-shield-button {
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 8px 0 0 8px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 28%);
+}
+
+.ss-shield-menu__trigger {
+  box-sizing: border-box;
+  width: 24px;
+  padding: 0;
+  border-left-color: rgb(255 255 255 / 10%);
+  border-radius: 0 8px 8px 0;
+  box-shadow: 2px 2px 8px rgb(0 0 0 / 20%);
+  list-style: none;
+}
+
+.ss-shield-menu__trigger::-webkit-details-marker {
+  display: none;
+}
+
+.ss-shield-button:hover,
+.ss-shield-menu__trigger:hover,
+.ss-shield-menu[open] > .ss-shield-menu__trigger {
   color: var(--interactive-hover, var(--ss-text));
   background: var(--background-modifier-hover, #35373c);
 }
 
-.ss-shield-button:focus-visible {
+.ss-shield-button:focus-visible,
+.ss-shield-menu__trigger:focus-visible,
+.ss-shield-menu__panel button:focus-visible {
   outline: 2px solid var(--ss-accent);
   outline-offset: 2px;
 }
@@ -216,15 +250,117 @@ html.ss-active:not(.ss-reveal)
   border-color: rgb(255 255 255 / 25%);
 }
 
+.ss-shield-button--revealed {
+  color: #fff;
+  background: #a66316;
+}
+
 .ss-shield-button__icon {
-  font-size: 16px;
-  line-height: 1;
+  flex: 0 0 auto;
 }
 
 .ss-shield-button__label {
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
+}
+
+.ss-shield-menu {
+  display: flex;
+}
+
+.ss-shield-menu__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 10021;
+  display: grid;
+  box-sizing: border-box;
+  width: 230px;
+  padding: 10px;
+  color: var(--text-normal, var(--ss-text));
+  background: var(--background-floating, var(--ss-neutral-raised));
+  border: 1px solid var(--background-modifier-accent, rgb(255 255 255 / 12%));
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 38%);
+}
+
+.ss-control-host--bottom-left .ss-shield-menu__panel,
+.ss-control-host--bottom-right .ss-shield-menu__panel {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
+.ss-control-host--top-left .ss-shield-menu__panel,
+.ss-control-host--bottom-left .ss-shield-menu__panel {
+  right: auto;
+  left: 0;
+}
+
+.ss-shield-menu__panel > span {
+  margin: 3px 0 8px;
+  color: var(--text-muted, var(--ss-muted));
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.ss-shield-menu__panel button {
+  padding: 7px 8px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ss-shield-menu__panel button:hover,
+.ss-shield-menu__panel .ss-quick-mode--selected {
+  background: var(--background-modifier-hover, #35373c);
+}
+
+.ss-shield-menu__panel .ss-quick-mode--selected {
+  color: #fff;
+  box-shadow: inset 3px 0 var(--ss-accent);
+}
+
+.ss-shield-menu__panel .ss-quick-mode--panic {
+  margin-top: 4px;
+  color: #fff;
+  background: rgb(218 74 90 / 72%);
+}
+
+.ss-control-host--header .ss-shield-button,
+.ss-control-host--header .ss-shield-menu__trigger {
+  min-height: 28px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ss-control-host--header .ss-shield-button {
+  width: 30px;
+  padding: 5px;
+}
+
+.ss-control-host--header .ss-shield-button__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ss-control-host--header .ss-shield-menu__trigger {
+  width: 24px;
+}
+
+.ss-control-host--header .ss-shield-button--active {
+  background: var(--ss-accent-strong);
+}
+
+.ss-control-host--header .ss-shield-button--revealed {
+  background: #a66316;
 }
 
 [data-ss-streaming-indicator] {
@@ -244,6 +380,10 @@ html.ss-active:not(.ss-reveal)
   box-shadow: 0 3px 12px rgb(0 0 0 / 35%);
   font-size: 12px;
   font-weight: 700;
+}
+
+.ss-streaming-indicator--revealed {
+  background: #a66316;
 }
 
 [data-ss-transition-shield] {
